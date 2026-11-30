@@ -142,7 +142,7 @@ DEFAULT_CONFIG = {
     # Адаптивная частота кадров: на статичной картинке захват реже
     "adaptive_fps": {
         "enabled": True,
-        "min_fps": 10
+        "min_fps": 30
     },
 
     # Ограничение по току: страховка от перегрузки блока питания на белых сценах
@@ -305,7 +305,7 @@ DEFAULT_CONFIG = {
     # гонять захват в игровом режиме.
     "unknown_process_profile": "desktop",
 
-    "target_fps": 30,
+    "target_fps": 60,
 
     # Аудио-реактивная подсветка
     "audio": {
@@ -490,7 +490,7 @@ _NESTED_RANGES = {
     ("filters", "neighbor_blend"): (0.0, 0.49, 0.35),
     ("filters", "gamma"): (0.5, 2.0, 1.0),
     ("standby", "speed"): (0.05, 1.0, 0.35),
-    ("adaptive_fps", "min_fps"): (1, 60, 10),
+    ("adaptive_fps", "min_fps"): (1, 60, 30),
     ("power", "limit_ma"): (0, 50000, 0),
     ("power", "led_ma"): (1, 200, 55),
     ("auto_pause", "idle_minutes"): (1, 120, 5),

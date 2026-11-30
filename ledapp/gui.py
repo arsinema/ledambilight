@@ -5326,6 +5326,13 @@ class MainWindow(QMainWindow):
             int(adaptive.get("min_fps", 10)),
             lambda v: self._set_nested("adaptive_fps", "min_fps", v), " FPS"
         )
+        low_latency_btn = QPushButton("Профиль низкой задержки: 60 FPS")
+        low_latency_btn.setToolTip(
+            "60 FPS захвата, минимум 30 FPS на статике и отправка до 200 раз/с. "
+            "Больше нагрузки на CPU и Wi-Fi, зато меньше задержка."
+        )
+        low_latency_btn.clicked.connect(self._apply_low_latency)
+        perf_form.addRow(low_latency_btn)
 
         backend_combo = QComboBox()
         backend_combo.addItem("DXGI (быстрый, по умолчанию)", "dxgi")
@@ -6483,6 +6490,16 @@ class MainWindow(QMainWindow):
     def _set_top(self, key, value):
         self.config[key] = value
         self._queue_save()
+
+    def _apply_low_latency(self):
+        self.config["target_fps"] = 60
+        self.config.setdefault("adaptive_fps", {})["enabled"] = True
+        self.config["adaptive_fps"]["min_fps"] = 30
+        controller = getattr(self.worker, "wled", None)
+        if controller is not None and hasattr(controller, "min_send_interval"):
+            controller.min_send_interval = 0.005
+        self._save_and_push_config()
+        self.status_label.setText("Профиль низкой задержки включён: 60 FPS")
 
     def _set_profile_field(self, profile_name, field, value):
         self.config["profiles"][profile_name][field] = value

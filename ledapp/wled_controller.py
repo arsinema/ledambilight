@@ -58,7 +58,7 @@ class WLEDController:
         self.socket: Optional[socket.socket] = None
         self.led_count = int(led_count)
         self.last_send_time = 0.0
-        self.min_send_interval = 0.02  # ~50 FPS максимум, чтобы не спамить сеть
+        self.min_send_interval = 0.005  # до ~200 FPS; capture/target FPS ограничивает выше
         self.consecutive_failures = 0
         self.last_error = ""
         self.device_info: Optional[dict] = None
