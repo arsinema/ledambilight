@@ -8,6 +8,7 @@ from ledapp.scene_engine import (
     NotificationBus,
     SceneRenderer,
     active_composition,
+    composition_has_audio,
     blend,
     compositions_from_config,
 )
@@ -180,6 +181,9 @@ class RendererTests(unittest.TestCase):
         data["scene_composer"]["enabled"] = True
         data["scene_composer"]["active"] = "calm"
         self.assertEqual(active_composition(data).id, "calm")
+        self.assertFalse(composition_has_audio(data))
+        data["scene_composer"]["active"] = "music-2"
+        self.assertTrue(composition_has_audio(data))
 
 
 if __name__ == "__main__":

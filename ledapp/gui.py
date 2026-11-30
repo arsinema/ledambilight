@@ -993,6 +993,7 @@ class MainWindow(QMainWindow):
 
         QTimer.singleShot(900, self._maybe_show_welcome)
         QTimer.singleShot(1500, self._start_integrations_from_config)
+        QTimer.singleShot(1200, self._start_audio_from_config)
 
         if self.config.get("updates", {}).get("check_on_start", True):
             # Тихо, через 5 секунд после старта: не задерживаем запуск и не
@@ -3674,6 +3675,17 @@ class MainWindow(QMainWindow):
         if self.config.get("audio", {}).get("enabled", False):
             self.worker.stop_audio()
             self.worker.start_audio()
+
+    def _start_audio_from_config(self):
+        """Поднимает звук при старте, если пользователь его уже включал."""
+        audio = self.config.get("audio", {})
+        if not audio.get("enabled", False):
+            return
+        if not audio_is_available():
+            log.info("Аудио-реакция включена в конфиге, но soundcard недоступен")
+            return
+        self.worker.update_config(self.config)
+        self.worker.start_audio()
 
     def _on_audio_mode_changed(self, mode, save=True):
         """Переключает режим звука и включает/выключает только те регуляторы,

@@ -204,3 +204,15 @@ def active_composition(config):
             return comp
     comps = compositions_from_config(config)
     return comps[0] if comps else None
+
+
+def composition_has_audio(config):
+    """Есть ли в активной композиции включённый звуковой слой.
+
+    Если звукового слоя нет, отдельный режим «спектроанализатор» должен
+    управлять лентой сам, а не гаситься композитором.
+    """
+    comp = active_composition(config)
+    if comp is None:
+        return False
+    return any(layer.enabled and layer.type == "audio" for layer in comp.layers)
