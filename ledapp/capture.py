@@ -145,12 +145,11 @@ class ScreenCapture:
             return False
         if not HAS_WGC:
             return False
-        self.frame_bgra = False
+        # windows-capture 1.5 отдаёт BGRA (4 канала), а не RGB.
+        self.frame_bgra = True
         try:
-            # WGC конвертирует цвет в своём нативном коде (не через cv2),
-            # поэтому здесь можно сразу просить RGB.
             capture = WindowsCapture(cursor_capture=False, draw_border=None,
-                                     output_color="RGB")
+                                     monitor_index=1)
             lock = self._wgc_lock
 
             @capture.event

@@ -8,6 +8,7 @@ soundcard
 requests
 pyserial
 Pillow
+windows-capture==1.5.0
 
 # winsdk НЕ включён сюда намеренно: это бета-пакет без готовых сборок под
 # самые новые версии Python (на момент написания - под 3.14), и pip пытается
