@@ -505,6 +505,37 @@ _NESTED_RANGES = {
 }
 
 
+def _to_bool(value, default=False):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("true", "yes", "on", "1", "да"):
+            return True
+        if text in ("false", "no", "off", "0", "нет"):
+            return False
+    return default
+
+
+def _normalize_bools(node):
+    if isinstance(node, dict):
+        for key, value in list(node.items()):
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, str) and value.strip().lower() in (
+                    "true", "false", "yes", "no", "on", "off", "1", "0", "да", "нет"):
+                node[key] = _to_bool(value)
+            elif isinstance(value, (dict, list)):
+                _normalize_bools(value)
+    elif isinstance(node, list):
+        for value in node:
+            if isinstance(value, (dict, list)):
+                _normalize_bools(value)
+    return node
+
+
 def _to_number(value, default, as_int):
     """Аккуратно приводит значение к числу нужного типа."""
     if isinstance(value, bool):
@@ -632,5 +663,6 @@ def _sanitize(config):
             height = max(2, min(height, screen_h - top))
             region = [left, top, width, height]
     config["capture_region"] = region
+    _normalize_bools(config)
 
     return config

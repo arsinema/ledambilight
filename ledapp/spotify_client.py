@@ -249,7 +249,15 @@ class SpotifyClient:
             return self._tokens.get("access_token", "")
         except Exception as exc:
             self.last_error = str(exc)
-            self._status("error", str(exc))
+            text = str(exc).lower()
+            if "invalid_grant" in text or "invalid_client" in text:
+                # Мёртвый refresh_token: не долбим Spotify каждые 2 секунды.
+                self._tokens = {}
+                secrets.delete_secret("spotify_tokens")
+                self._running = False
+                self._status("error", "Spotify: требуется повторная авторизация")
+            else:
+                self._status("error", str(exc))
             return ""
 
     def _api(self, method, path, params=None, timeout=15):

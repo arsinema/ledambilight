@@ -10,6 +10,7 @@ import requests
 from PIL import Image
 
 from ledapp import i18n
+from ledapp import config as config_module
 from ledapp.audio_engine import AudioCapture, is_available as audio_available
 from ledapp.ble_controller import color_command, power_command
 from ledapp.color_engine import (
@@ -179,6 +180,17 @@ class MiscSmokeTests(unittest.TestCase):
         self.assertIsInstance(is_fullscreen_app(), bool)
 
 
+class ConfigBoolTests(unittest.TestCase):
+    def test_string_booleans_are_normalized(self):
+        base = config_module.DEFAULT_CONFIG
+        cfg = copy.deepcopy(base)
+        cfg["audio"]["enabled"] = "false"
+        cfg["brightness"]["auto_brightness"] = "no"
+        cfg = config_module._sanitize(cfg)
+        self.assertFalse(cfg["audio"]["enabled"])
+        self.assertFalse(cfg["brightness"]["auto_brightness"])
+
+
 class RemoteSmokeTests(unittest.TestCase):
     def test_server_pages_and_actions(self):
         actions = []
@@ -191,9 +203,18 @@ class RemoteSmokeTests(unittest.TestCase):
         self.assertTrue(server.start())
         base = f"http://127.0.0.1:{server.port}"
         try:
-            self.assertEqual(requests.get(base + "/", timeout=5).status_code, 200)
-            self.assertEqual(requests.get(base + "/api/state", timeout=5).json()["brightness"], 50)
-            self.assertEqual(requests.post(base + "/api/brightness", json={"delta": 5}, timeout=5).status_code, 200)
+            page = requests.get(base + "/?t=" + server.token, timeout=5).text
+            self.assertNotIn("__TOKEN__", page)
+            self.assertIn(server.token, page)
+            self.assertEqual(requests.get(base + "/api/state", timeout=5).status_code, 403)
+            self.assertEqual(requests.get(base + "/api/state?t=" + server.token,
+                                          timeout=5).json()["brightness"], 50)
+            self.assertEqual(requests.post(base + "/api/brightness",
+                                           json={"delta": 5}, timeout=5).status_code, 403)
+            response = requests.post(base + "/api/brightness", json={"delta": 5},
+                                     headers={"X-Led-Token": server.token},
+                                     timeout=5)
+            self.assertEqual(response.status_code, 200)
             self.assertIn("/api/brightness", actions)
         finally:
             server.stop()

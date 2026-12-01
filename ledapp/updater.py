@@ -106,6 +106,10 @@ def download_update(info, destination_dir, progress=None, cancel=None, timeout=3
     try:
         with _http_get(asset.url, stream=True, timeout=timeout) as response:
             response.raise_for_status()
+            final_url = getattr(response, "url", asset.url)
+            final_host = (urlparse(final_url).hostname or "").lower()
+            if final_host not in ALLOWED_HOSTS:
+                raise UpdateError(f"Редирект на недопустимый хост: {final_host!r}")
             total = int(response.headers.get("Content-Length") or asset.size)
             with open(part, "wb") as handle:
                 for chunk in response.iter_content(chunk_size=256 * 1024):

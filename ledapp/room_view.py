@@ -15,7 +15,7 @@ import math
 import os
 import sys
 
-from PyQt5.QtCore import QPointF, QRectF, Qt, QTimer
+from PyQt5.QtCore import QPointF, QRectF, QSize, Qt, QTimer
 from PyQt5.QtGui import (
     QBrush,
     QColor,
@@ -26,6 +26,7 @@ from PyQt5.QtGui import (
     QPen,
     QPixmap,
     QRadialGradient,
+    QImageReader,
 )
 from PyQt5.QtWidgets import QWidget
 
@@ -85,6 +86,11 @@ class RoomView(QWidget):
 
     def hideEvent(self, event):  # noqa: N802
         self._timer.stop()
+        # Не держим пять декодированных кадров, пока вкладка скрыта.
+        self._pixmaps = []
+        self._views = []
+        self._manifest = {}
+        self._assets_loaded = False
         super().hideEvent(event)
 
     def _load_assets(self):
@@ -104,13 +110,14 @@ class RoomView(QWidget):
                 pixmaps = []
                 for view in views:
                     path = os.path.join(directory, view.get("file", ""))
-                    pixmap = QPixmap(path)
+                    reader = QImageReader(path)
+                    source_size = reader.size()
+                    if source_size.isValid() and source_size.width() > 1280:
+                        target_h = max(1, int(source_size.height() * 1280 / source_size.width()))
+                        reader.setScaledSize(QSize(1280, target_h))
+                    pixmap = QPixmap.fromImage(reader.read())
                     if pixmap.isNull():
                         raise OSError(path)
-                    # Room — превью, а не фоторедактор: 1280 px по ширине
-                    # достаточно и экономит ~25 МБ на пяти full-HD снимках.
-                    if pixmap.width() > 1280:
-                        pixmap = pixmap.scaledToWidth(1280, Qt.SmoothTransformation)
                     pixmaps.append(pixmap)
                 self._views = views
                 self._pixmaps = pixmaps

@@ -336,6 +336,8 @@ class AudioCapture:
             bass = self._band_energy(spectrum, freqs, 20, 250, self.bass_gain)
             mid = self._band_energy(spectrum, freqs, 250, 4000, self.mid_gain)
             treble = self._band_energy(spectrum, freqs, 4000, 16000, self.treble_gain)
+            self._update_spectrum_dynamic(spectrum, freqs)
+            self._detect_beat(spectrum)
 
         if input_gain != 1.0:
             bass = min(1.0, bass * input_gain)
@@ -416,11 +418,24 @@ class AudioCapture:
         for i, (start, end) in enumerate(self._spectrum_slices):
             if end > start:
                 energies[i] = float(spectrum[start:end].mean())
+        self._apply_spectrum(energies)
 
+    def _update_spectrum_dynamic(self, spectrum, freqs):
+        """То же для нестандартного размера чанка: сетка полос на лету."""
+        energies = np.zeros(SPECTRUM_BANDS, dtype=np.float64)
+        edges = np.geomspace(SPECTRUM_LOW_HZ, SPECTRUM_HIGH_HZ, SPECTRUM_BANDS + 1)
+        indices = np.searchsorted(freqs, edges)
+        for i in range(SPECTRUM_BANDS):
+            start = int(min(indices[i], len(freqs) - 1))
+            end = int(max(start + 1, min(indices[i + 1], len(freqs))))
+            if end > start:
+                energies[i] = float(spectrum[start:end].mean())
+        self._apply_spectrum(energies)
+
+    def _apply_spectrum(self, energies):
         current_peak = float(energies.max()) if energies.size else 0.0
         self._spectrum_peak = max(self._spectrum_peak * 0.99, current_peak, 1e-4)
         normalized = np.clip(energies / self._spectrum_peak, 0.0, 1.0)
-
         for i in range(SPECTRUM_BANDS):
             self._sm_spectrum[i] = self._envelope(self._sm_spectrum[i], float(normalized[i]))
 

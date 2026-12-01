@@ -237,6 +237,10 @@ class ComposerWidget(QWidget):
         mask_row.addWidget(self.mask_start)
         mask_row.addWidget(self.mask_end)
         form.addRow("Диапазон", mask_row)
+        self.mask_indices = QLineEdit()
+        self.mask_indices.setPlaceholderText("1, 3, 5-8")
+        self.mask_indices.editingFinished.connect(self._on_mask)
+        form.addRow("Индексы", self.mask_indices)
         right.addWidget(self.layer_box)
 
         self.preview = _Preview()
@@ -323,6 +327,10 @@ class ComposerWidget(QWidget):
             self.mask_end.setEnabled(mode == "range")
             self.mask_start.setValue(int(layer.mask.get("start", 0)))
             self.mask_end.setValue(int(layer.mask.get("end", 999)))
+            self.mask_indices.setEnabled(mode == "indices")
+            self.mask_indices.setText(", ".join(
+                str(item) for item in (layer.mask.get("indices") or [])
+            ))
             has_color = "color" in layer.params or layer.type in (
                 "solid", "notification", "effect")
             self.color_btn.setEnabled(has_color)
@@ -511,8 +519,27 @@ class ComposerWidget(QWidget):
         if mode == "range":
             layer.mask["start"] = int(self.mask_start.value())
             layer.mask["end"] = int(self.mask_end.value())
+        elif mode == "indices":
+            indices = []
+            for token in self.mask_indices.text().replace(";", ",").split(","):
+                token = token.strip()
+                if not token:
+                    continue
+                try:
+                    if "-" in token:
+                        first, last = token.split("-", 1)
+                        a, b = int(first), int(last)
+                        indices.extend(range(min(a, b), max(a, b) + 1))
+                    else:
+                        indices.append(int(token))
+                except ValueError:
+                    continue
+            layer.mask["indices"] = sorted(set(
+                max(0, min(999, value)) for value in indices
+            ))
         self.mask_start.setEnabled(mode == "range")
         self.mask_end.setEnabled(mode == "range")
+        self.mask_indices.setEnabled(mode == "indices")
         self._changed()
 
     def _pick_color(self):

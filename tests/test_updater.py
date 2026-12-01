@@ -18,6 +18,14 @@ def asset(name, url, data=b"", sha=None):
     )
 
 
+class VersionTests(unittest.TestCase):
+    def test_prerelease_ordering(self):
+        self.assertGreater(updates.version_tuple("v1.4.0"),
+                           updates.version_tuple("1.4.0-beta"))
+        self.assertFalse(updates.is_newer("1.4.0-beta", "1.4.0"))
+        self.assertEqual(updates.version_tuple("nightly-2026"), (0, 0, 0, 0, 0, ""))
+
+
 class UpdaterTests(unittest.TestCase):
     def test_http_get_json_parses_curl(self):
         fake = mock.Mock(returncode=0, stdout=b'{"tag_name": "v1.5.0"}')

@@ -11,10 +11,11 @@
 
 import json
 import logging
+import secrets
 import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 log = logging.getLogger(__name__)
 
@@ -91,9 +92,12 @@ PAGE = """<!DOCTYPE html>
   </div>
 
 <script>
+const TOKEN = "__TOKEN__";
 async function post(path, body) {
   try {
-    await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'},
+    await fetch(path, {method: 'POST',
+                       headers: {'Content-Type': 'application/json',
+                                 'X-Led-Token': TOKEN},
                        body: JSON.stringify(body || {})});
   } catch (e) { /* телефон мог отвалиться от сети */ }
   setTimeout(refresh, 120);
@@ -103,7 +107,7 @@ let compositionSignature = '';
 
 async function refresh() {
   try {
-    const r = await fetch('/api/state');
+    const r = await fetch('/api/state?t=' + encodeURIComponent(TOKEN));
     const s = await r.json();
     document.getElementById('dot').className = 'dot' + (s.connected ? ' on' : '');
     document.getElementById('device').textContent = s.device || 'Устройство не подключено';
@@ -180,16 +184,28 @@ class _Handler(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
+        query_token = (parse_qs(parsed.query).get("t") or [""])[0]
         if path in ("/", "/index.html"):
-            self._send(200, PAGE, "text/html")
+            if query_token != self.app.token:
+                self._send(403, json.dumps({"error": "forbidden"}))
+                return
+            self._send(200, PAGE.replace("__TOKEN__", self.app.token), "text/html")
         elif path == "/api/state":
+            if (query_token != self.app.token
+                    and self.headers.get("X-Led-Token") != self.app.token):
+                self._send(403, json.dumps({"error": "forbidden"}))
+                return
             self._send(200, json.dumps(self.app.state_snapshot(), ensure_ascii=False))
         else:
             self._send(404, json.dumps({"error": "not found"}))
 
     def do_POST(self):
         path = urlparse(self.path).path
+        if self.headers.get("X-Led-Token") != self.app.token:
+            self._send(403, json.dumps({"error": "forbidden"}))
+            return
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except (TypeError, ValueError):
@@ -220,6 +236,7 @@ class RemoteServer:
         self._state_snapshot = state_snapshot
         self._handle_action = handle_action
         self.port = int(port)
+        self.token = secrets.token_urlsafe(24)
         self._httpd = None
         self._thread = None
         self.request_count = 0
@@ -301,4 +318,4 @@ class RemoteServer:
             sock.close()
 
     def url(self):
-        return f"http://{self.local_ip()}:{self.port}"
+        return f"http://{self.local_ip()}:{self.port}/?t={self.token}"

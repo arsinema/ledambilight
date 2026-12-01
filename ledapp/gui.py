@@ -928,13 +928,12 @@ class MainWindow(QMainWindow):
         self._really_quit = False
         self._capture_running = False
         self._last_error_text = ""
+        self._error_until = 0.0
         self._last_error_time = 0.0
         self._scene_sliders = {}
 
         self._build_ui()
-        self.windows_status_changed.connect(
-            self.integrations_widget.set_windows_status
-        )
+        self.windows_status_changed.connect(self._on_windows_status)
         QTimer.singleShot(0, lambda: i18n.translate_tree(self))
         QTimer.singleShot(0, self._restore_last_scene)
         self._build_tray_icon()
@@ -1241,8 +1240,11 @@ class MainWindow(QMainWindow):
             if widget is not None:
                 widget._refresh_all()
             self._queue_save()
-        self.status_label.setText("Игровая сессия завершена — настройки восстановлены")
-        log.info("Игровая сессия завершена, настройки восстановлены")
+            self.status_label.setText("Игровая сессия завершена — настройки восстановлены")
+            log.info("Игровая сессия завершена, настройки восстановлены")
+        else:
+            self.status_label.setText("Игровой режим завершён")
+            log.info("Игровой режим завершён")
         self._automation_handle("game", {"event": "end", "process": process})
 
     def _sync_audio_ui(self):
@@ -1894,7 +1896,9 @@ class MainWindow(QMainWindow):
         if dot is None:
             return
         self._pulse_phase = not getattr(self, "_pulse_phase", False)
-        if getattr(self, "_capture_running", False):
+        if time.time() < getattr(self, "_error_until", 0.0):
+            color = "#e05050"
+        elif getattr(self, "_capture_running", False):
             color = "#4ade80" if self._pulse_phase else "#22c55e"
         elif getattr(self, "_connected_flag", False):
             color = "#6ea8ff" if self._pulse_phase else "#4c8dff"
@@ -3314,30 +3318,42 @@ class MainWindow(QMainWindow):
                 self.windows_notifications = monitor
                 self.integrations_widget.set_windows_status("Ожидаю уведомления")
             else:
-                # winsdk часто недоступен под Python 3.14 — читаем только
-                # число непрочитанных в заголовке Telegram Desktop.
-                from .telegram_desktop import TelegramDesktopMonitor
-                fallback = TelegramDesktopMonitor(
-                    on_notification=lambda item: self.windows_notification_received.emit(
-                        dict(item or {})
-                    ),
-                    on_status=lambda state, message: self.windows_status_changed.emit(
-                        "Telegram Desktop: слежу за заголовком"
-                        if state == "connected" else f"{state}: {message}"
-                    ),
-                )
-                if fallback.start():
-                    self.windows_notifications = fallback
-                    self.integrations_widget.set_windows_status(
-                        "Telegram Desktop: слежу за заголовком"
-                    )
-                else:
-                    self.integrations_widget.set_windows_status(
-                        monitor.last_error or fallback.last_error
-                        or "уведомления недоступны"
-                    )
+                self._start_telegram_desktop_fallback()
         except Exception as exc:
             self.integrations_widget.set_windows_status(f"Ошибка: {exc}")
+
+    def _on_windows_status(self, text):
+        self.integrations_widget.set_windows_status(text)
+        # winsdk есть, но Windows не дала доступ: переключаемся на заголовок
+        # Telegram Desktop, иначе галочка остаётся включённой, а вспышек нет.
+        if str(text).startswith("denied") and self.windows_notifications is not None:
+            try:
+                self.windows_notifications.stop()
+            except Exception:
+                pass
+            self.windows_notifications = None
+            self._start_telegram_desktop_fallback()
+
+    def _start_telegram_desktop_fallback(self):
+        from .telegram_desktop import TelegramDesktopMonitor
+        fallback = TelegramDesktopMonitor(
+            on_notification=lambda item: self.windows_notification_received.emit(
+                dict(item or {})
+            ),
+            on_status=lambda state, message: self.windows_status_changed.emit(
+                "Telegram Desktop: слежу за заголовком"
+                if state == "connected" else f"{state}: {message}"
+            ),
+        )
+        if fallback.start():
+            self.windows_notifications = fallback
+            self.integrations_widget.set_windows_status(
+                "Telegram Desktop: слежу за заголовком"
+            )
+        else:
+            self.integrations_widget.set_windows_status(
+                fallback.last_error or "уведомления недоступны"
+            )
 
     def _on_windows_notification(self, item):
         app = str(item.get("app", "")).lower()
@@ -4884,7 +4900,7 @@ class MainWindow(QMainWindow):
     def _on_capture_screen_background(self):
         """Делает снимок экрана и использует его как фон холста для точного рисования"""
         try:
-            screen = QApplication.primaryScreen()
+            screen = self._selected_screen() or QApplication.primaryScreen()
             if screen is None:
                 QMessageBox.warning(self, "Снимок экрана", "Не удалось получить доступ к экрану")
                 return
@@ -6227,7 +6243,10 @@ class MainWindow(QMainWindow):
         if tabs is None:
             return
         for index in range(tabs.count()):
-            if tabs.tabText(index) == title:
+            original = (self._page_help_titles[index]
+                        if index < len(getattr(self, "_page_help_titles", []))
+                        else tabs.tabText(index))
+            if original == title or tabs.tabText(index) == title:
                 tabs.setCurrentIndex(index)
                 return
 
@@ -6993,6 +7012,7 @@ class MainWindow(QMainWindow):
             return
         self._last_error_text = message
         self._last_error_time = now
+        self._error_until = now + 8.0
         display = i18n.tr(message)
         first_line = display.split("\n")[0]
         self.status_label.setText(first_line[:120])

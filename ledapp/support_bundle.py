@@ -62,6 +62,11 @@ def redact_config(config):
                 value = node[key]
                 if str(key).lower() in _SENSITIVE_KEYS:
                     node[key] = "***"
+                elif str(key).lower() == "extra_wleds" and isinstance(value, list):
+                    for strip in value:
+                        if isinstance(strip, dict) and "name" in strip:
+                            strip["name"] = "***"
+                    node[key] = walk_replace(value)
                 elif isinstance(value, (dict, list)):
                     node[key] = walk_replace(value)
                 elif isinstance(value, str):

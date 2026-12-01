@@ -134,6 +134,20 @@ class AutomationWidget(QWidget):
 
         condition_box = QGroupBox("Если")
         cform = QFormLayout(condition_box)
+        self.conditions_list = QListWidget()
+        self.conditions_list.setMaximumHeight(80)
+        self.conditions_list.currentRowChanged.connect(
+            lambda _: self._refresh_condition_form()
+        )
+        cform.addRow(self.conditions_list)
+        crow = QHBoxLayout()
+        cadd = QPushButton("+ условие")
+        cadd.clicked.connect(self._add_condition)
+        crow.addWidget(cadd)
+        cremove = QPushButton("Удалить")
+        cremove.clicked.connect(self._remove_condition)
+        crow.addWidget(cremove)
+        cform.addRow(crow)
         self.condition_type = QComboBox()
         for key, label in (
             ("", "Без условия"), ("process", "Процесс"), ("title", "Заголовок"),
@@ -261,13 +275,7 @@ class AutomationWidget(QWidget):
             self.game_event.setCurrentIndex(
                 max(0, self.game_event.findData(rule.trigger.get("event", "start")))
             )
-            condition = rule.conditions[0] if rule.conditions else {}
-            ctype = condition.get("type", "")
-            self.condition_type.setCurrentIndex(
-                max(0, self.condition_type.findData(ctype))
-            )
-            self.condition_value.setText(str(condition.get("value", "")))
-            self.condition_value.setEnabled(bool(ctype))
+            self._refresh_conditions(rule)
             self._show_trigger_fields(ttype)
         finally:
             self._loading = False
@@ -423,23 +431,81 @@ class AutomationWidget(QWidget):
             rule.trigger["value"] = self.trigger_value.text().strip()
         self._changed()
 
+    def _refresh_conditions(self, rule):
+        self.conditions_list.blockSignals(True)
+        self.conditions_list.clear()
+        for condition in rule.conditions:
+            label = f"{condition.get('type', '?')}: {condition.get('value', '')}"
+            self.conditions_list.addItem(label)
+        self.conditions_list.blockSignals(False)
+        if rule.conditions:
+            self.conditions_list.setCurrentRow(0)
+        self._refresh_condition_form()
+
+    def _refresh_condition_form(self, *_):
+        rule = self._current()
+        row = self.conditions_list.currentRow()
+        previous = self._loading
+        self._loading = True
+        try:
+            if rule is None or row < 0 or row >= len(rule.conditions):
+                self.condition_type.setCurrentIndex(0)
+                self.condition_value.clear()
+                self.condition_value.setEnabled(False)
+                return
+            condition = rule.conditions[row]
+            self.condition_type.setCurrentIndex(max(
+                0, self.condition_type.findData(condition.get("type", ""))
+            ))
+            self.condition_value.setText(str(condition.get("value", "")))
+            self.condition_value.setEnabled(bool(condition.get("type")))
+        finally:
+            self._loading = previous
+
     def _on_condition(self, *_):
         if self._loading:
             return
         rule = self._current()
         if rule is None:
             return
+        row = self.conditions_list.currentRow()
+        if row < 0:
+            return
         ctype = self.condition_type.currentData() or ""
-        rest = list(rule.conditions[1:])
         if not ctype:
-            rule.conditions = rest
-            self.condition_value.setEnabled(False)
-        else:
-            rule.conditions = [{
-                "type": ctype,
-                "value": self.condition_value.text().strip(),
-            }] + rest
-            self.condition_value.setEnabled(True)
+            del rule.conditions[row]
+            self._refresh_conditions(rule)
+            self._changed()
+            return
+        rule.conditions[row] = {
+            "type": ctype,
+            "value": self.condition_value.text().strip(),
+        }
+        self.conditions_list.blockSignals(True)
+        self.conditions_list.item(row).setText(
+            f"{ctype}: {rule.conditions[row]['value']}"
+        )
+        self.conditions_list.blockSignals(False)
+        self.condition_value.setEnabled(True)
+        self._changed()
+
+    def _add_condition(self):
+        rule = self._current()
+        if rule is None:
+            return
+        rule.conditions.append({"type": "process", "value": ""})
+        self._refresh_conditions(rule)
+        self.conditions_list.setCurrentRow(len(rule.conditions) - 1)
+        self._refresh_condition_form()
+        self._changed()
+
+    def _remove_condition(self):
+        rule = self._current()
+        row = self.conditions_list.currentRow()
+        if rule is None or row < 0 or row >= len(rule.conditions):
+            return
+        del rule.conditions[row]
+        self._refresh_conditions(rule)
         self._changed()
 
     def _add_action(self):

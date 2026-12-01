@@ -70,11 +70,21 @@ class UpdateInfo:
 
 
 def version_tuple(value):
-    """'v1.2.3-beta' -> (1, 2, 3, 0); нечисловые части пропускаются."""
-    numbers = [int(part) for part in re.findall(r"\d+", str(value or ""))][:4]
+    """'v1.2.3-beta' -> (1, 2, 3, 0, 0, 'beta').
+
+    Стабильная версия считается новее того же номера с суффиксом:
+    (1,4,0,0,1) > (1,4,0,0,0,'beta'). Тег без ведущей версии
+    ('nightly-2026') не притворяется версией 2026.0.0.
+    """
+    text = str(value or "").strip()
+    match = re.match(r"^v?(\d+(?:\.\d+){0,3})(?:-([0-9A-Za-z.-]+))?", text)
+    if not match:
+        return (0, 0, 0, 0, 0, "")
+    numbers = [int(part) for part in match.group(1).split(".")]
     while len(numbers) < 4:
         numbers.append(0)
-    return tuple(numbers)
+    suffix = (match.group(2) or "").lower()
+    return tuple(numbers) + ((1, "") if not suffix else (0, suffix))
 
 
 def is_newer(latest, current):
