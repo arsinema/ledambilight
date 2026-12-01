@@ -820,6 +820,9 @@ class LedWorker(QThread):
                 self.connected_changed.emit(False)
                 self.error_occurred.emit("Не удалось создать UDP-сокет")
                 return
+            # UDP DRGB не передаёт яркость: WLED умножает цвета на свой bri.
+            # Если в WLED осталось 128, вся лента светит вдвое слабее.
+            await self._run_blocking(self.wled.set_brightness, 255, 2.0)
 
             name = info.get("name", "WLED")
             version = info.get("ver", "")

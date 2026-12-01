@@ -120,6 +120,20 @@ class WLEDController:
         result = _http_json(self.host, "/json/state", {"on": bool(on)}, timeout=timeout)
         return result is not None
 
+    def set_brightness(self, value: int = 255, timeout: float = 2.0) -> bool:
+        """Ставит глобальную яркость WLED.
+
+        UDP DRGB передаёт только цвета и умножает их на глобальный bri WLED.
+        Если там осталось 128 (50%), приложение отдаёт полный кадр, а лента
+        светит вдвое слабее. Свою яркость приложение уже применяет к пикселям,
+        поэтому при realtime-режиме bri должен быть 255.
+        """
+        result = _http_json(
+            self.host, "/json/state", {"bri": max(0, min(255, int(value)))},
+            timeout=timeout,
+        )
+        return result is not None
+
     def release_live(self, timeout: float = 2.0) -> bool:
         """Завершает realtime-режим, чтобы WLED вернулся к своему эффекту."""
         result = _http_json(self.host, "/json/state", {"live": False}, timeout=timeout)
