@@ -144,6 +144,8 @@ class FrameAnalyzer:
         """
         h, w = cell_shape
         rows, cols = self.CELLS_Y, self.CELLS_X
+        if h < rows or w < cols:
+            return
 
         # сжимаем кадр до сетки клеток
         blocked = gray[: h - h % rows, : w - w % cols]

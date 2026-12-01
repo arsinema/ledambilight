@@ -107,6 +107,15 @@ class EffectTests(unittest.TestCase):
     def test_unknown_effect_falls_back(self):
         out = render_effect("nope", 4, 0, {}, None)
         self.assertEqual(out.shape, (4, 3))
+        self.assertEqual(float(out.max()), 0.0)
+
+    def test_audio_bars_mirror_odd_count(self):
+        audio = FakeAudio()
+        for count in (1, 9, 87, 91):
+            out = render_effect("audio_bars", count, 0,
+                                {"mirror": True, "height": 1.0}, audio)
+            self.assertEqual(out.shape, (count, 3))
+            self.assertGreater(float(out.max()), 0.0)
 
 
 class BlendTests(unittest.TestCase):
@@ -184,6 +193,24 @@ class RendererTests(unittest.TestCase):
         self.assertFalse(composition_has_audio(data))
         data["scene_composer"]["active"] = "music-2"
         self.assertTrue(composition_has_audio(data))
+
+    def test_transition_uses_full_duration_and_shape_change(self):
+        renderer = SceneRenderer()
+        a = Composition.from_dict({
+            "id": "a", "transition_ms": 1000,
+            "layers": [{"type": "solid", "params": {"color": [255, 0, 0]}}],
+        })
+        b = Composition.from_dict({
+            "id": "b", "transition_ms": 1000,
+            "layers": [{"type": "solid", "params": {"color": [0, 0, 255]}}],
+        })
+        renderer.render(a, led_count=1, now=0)
+        renderer.render(a, led_count=1, now=10)
+        self.assertGreater(float(renderer.render(b, led_count=1, now=10.05)[0, 0]), 200)
+        mid = renderer.render(b, led_count=1, now=10.5)[0]
+        self.assertGreater(float(mid[0]), 20)
+        self.assertGreater(float(mid[2]), 20)
+        self.assertEqual(renderer.render(b, led_count=2, now=11).shape, (2, 3))
 
 
 if __name__ == "__main__":

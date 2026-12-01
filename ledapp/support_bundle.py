@@ -24,6 +24,23 @@ HOME = os.path.expanduser("~")
 
 # Эти поля не должны попадать в публичный отчёт: адреса плат, MAC, COM-порт.
 _REDACT_TOP = {"wled_host", "wled_serial_port", "device_address", "device_name"}
+_SENSITIVE_KEYS = {
+    "chat_id", "client_id", "weather_city", "host", "device_name",
+}
+
+
+def _redact_secrets(text):
+    """Вырезает сохранённые токены из логов перед публичным отчётом."""
+    try:
+        from . import secrets
+
+        for name in ("telegram_token", "spotify_tokens", "telegram_offset"):
+            value = secrets.get_secret(name)
+            if value:
+                text = text.replace(str(value), "***")
+    except Exception:
+        pass
+    return text
 
 
 def redact_text(text):
@@ -43,7 +60,9 @@ def redact_config(config):
         if isinstance(node, dict):
             for key in list(node):
                 value = node[key]
-                if isinstance(value, (dict, list)):
+                if str(key).lower() in _SENSITIVE_KEYS:
+                    node[key] = "***"
+                elif isinstance(value, (dict, list)):
                     node[key] = walk_replace(value)
                 elif isinstance(value, str):
                     node[key] = redact_text(value)
@@ -152,7 +171,7 @@ def build_report(destination, config, diagnostics="", mapping=None):
                 json.dumps(mapping, ensure_ascii=False, indent=2),
             )
         for path in log_files:
-            text = redact_text(_read_text(path))
+            text = _redact_secrets(redact_text(_read_text(path)))
             archive.writestr(f"logs/{os.path.basename(path)}", text)
 
     return destination

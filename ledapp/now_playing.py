@@ -30,6 +30,7 @@ except Exception:
 import importlib.util
 
 HAS_PIL = importlib.util.find_spec("PIL") is not None
+HAS_NUMPY = importlib.util.find_spec("numpy") is not None
 
 
 async def _get_now_playing_async():
@@ -97,7 +98,7 @@ class NowPlayingMonitor:
 
     @staticmethod
     def is_available() -> bool:
-        return HAS_WINSDK and HAS_PIL
+        return HAS_WINSDK and HAS_PIL and HAS_NUMPY
 
     def start(self):
         if self._running or not self.is_available():

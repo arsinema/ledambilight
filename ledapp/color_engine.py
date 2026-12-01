@@ -250,7 +250,9 @@ def limit_power(colors, config):
     if arr.size == 0:
         return colors
     led_ma = power_cfg.get("led_ma", 55)
-    estimate = float(arr.sum()) / 255.0 * led_ma
+    # arr.sum()/255 — сумма всех трёх каналов. led_ma задан на диод целиком,
+    # поэтому делим на 3, иначе белая лента считалась втрое мощнее реальности.
+    estimate = float(arr.sum()) / (255.0 * 3.0) * led_ma
     if estimate > limit:
         arr = arr * (float(limit) / estimate)
         return [(int(round(r)), int(round(g)), int(round(b))) for r, g, b in arr]
@@ -262,7 +264,7 @@ def estimate_current_ma(colors, config):
     arr = np.asarray(colors, dtype=np.float32)
     if arr.size == 0:
         return 0.0
-    return float(arr.sum()) / 255.0 * config.get("power", {}).get("led_ma", 55)
+    return float(arr.sum()) / (255.0 * 3.0) * config.get("power", {}).get("led_ma", 55)
 
 
 def process_pixel_frame(colors, config, apply_power=True):

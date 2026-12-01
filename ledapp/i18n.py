@@ -11,7 +11,7 @@ import logging
 from PyQt5.QtCore import QEvent, QObject, QTimer
 from PyQt5.QtWidgets import (
     QAbstractButton, QAction, QApplication, QComboBox, QGroupBox, QLabel,
-    QLineEdit, QMenu, QTabWidget, QTableWidget, QWidget,
+    QLineEdit, QListWidget, QMenu, QTabWidget, QTableWidget, QWidget,
 )
 
 from .locales_en import CATALOG
@@ -96,6 +96,11 @@ def translate_widget(widget):
         elif isinstance(widget, QComboBox):
             for i in range(widget.count()):
                 widget.setItemText(i, tr(widget.itemText(i)))
+        elif isinstance(widget, QListWidget):
+            for i in range(widget.count()):
+                item = widget.item(i)
+                if item is not None:
+                    item.setText(tr(item.text()))
         elif isinstance(widget, QLineEdit):
             placeholder = widget.placeholderText()
             if placeholder:

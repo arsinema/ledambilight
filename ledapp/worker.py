@@ -206,6 +206,7 @@ class LedWorker(QThread):
 
         self.audio = AudioCapture()
         self._last_audio_level_emit = 0.0
+        self._audio_error_reported = False
 
         self._preview_active = False
 
@@ -375,6 +376,17 @@ class LedWorker(QThread):
     async def _tick_once(self):
         await self._drain_commands()
 
+        if (self.config.get("audio", {}).get("enabled", False)
+                and not self.audio.is_running
+                and self.audio.last_error
+                and not self._audio_error_reported):
+            self._audio_error_reported = True
+            self.error_occurred.emit(
+                f"Аудио-реакция остановлена: {self.audio.last_error}"
+            )
+        elif self.audio.is_running:
+            self._audio_error_reported = False
+
         delays = []
         did_active_work = False
 
@@ -518,6 +530,8 @@ class LedWorker(QThread):
         elif cmd == "start_audio":
             try:
                 self.audio.update_settings(self.config.get("audio", {}))
+                self.audio.last_error = ""
+                self._audio_error_reported = False
                 self.audio.start()
                 self._suspended = False
                 self.status_changed.emit("Аудио-реакция запущена")
@@ -1054,7 +1068,7 @@ class LedWorker(QThread):
                 self.status_changed.emit("Развёртка завершена")
         finally:
             target.min_send_interval = old_interval
-            target.send_frame([(0, 0, 0)] * (count + offset))
+            target.send_frame(self._with_led_offset([(0, 0, 0)] * count))
             self._send_extra_pixels([(0, 0, 0)] * count)
             self._sweep_active = False
 
@@ -1537,7 +1551,9 @@ class LedWorker(QThread):
         """Отправляет один цвет на всю ленту в ТЕКУЩЕМ активном режиме."""
         if self._strip_mode == "ble":
             if self.ble.is_connected:
-                sent = await self.ble.send_color(r, g, b)
+                count = max(1, int(self.config.get("wled_led_count", 90)))
+                limited = limit_power([(r, g, b)] * count, self.config)[0]
+                sent = await self.ble.send_color(*limited)
                 self._note_frame(sent)
         elif self._strip_mode == "wled":
             if self.wled.socket is not None:
@@ -1549,7 +1565,8 @@ class LedWorker(QThread):
                     started = time.perf_counter()
                     offset = max(0, int(self.config.get("led_start_offset", 0)))
                     active = max(1, int(self.wled.led_count) - offset)
-                    pixels = self._with_led_offset([(r, g, b)] * active)
+                    base = limit_power([(r, g, b)] * active, self.config)
+                    pixels = self._with_led_offset(base)
                     sent = self.wled.send_frame(pixels)
                     self._send_extra_pixels(pixels)
                     self._note_frame(sent, (time.perf_counter() - started) * 1000.0)
@@ -1558,7 +1575,8 @@ class LedWorker(QThread):
         elif self._strip_mode == "wled_serial":
             offset = max(0, int(self.config.get("led_start_offset", 0)))
             active = max(1, int(self.wled_serial.led_count) - offset)
-            pixels = self._with_led_offset([(r, g, b)] * active)
+            base = limit_power([(r, g, b)] * active, self.config)
+            pixels = self._with_led_offset(base)
             sent = self.wled_serial.send_frame(pixels)
             self._note_frame(sent)
 
@@ -1712,7 +1730,9 @@ class LedWorker(QThread):
         if should_send:
             r, g, b = send_color
             if self._strip_mode == "ble" and self.ble.is_connected:
-                await self.ble.send_color(r, g, b)
+                count = max(1, int(self.config.get("wled_led_count", 90)))
+                send_color = limit_power([send_color] * count, self.config)[0]
+                await self.ble.send_color(*send_color)
             elif self._strip_mode in ("wled", "wled_serial"):
                 await self._send_pixel_frame(frame, rect, send_color,
                                              audio_active, audio_cfg, audio_mode, state,
@@ -1774,7 +1794,7 @@ class LedWorker(QThread):
         if not self.strip_mapper.led_boxes:
             return None
         boxes = self.strip_mapper.led_boxes
-        key = (frame_w, frame_h, len(boxes), boxes[0], boxes[-1])
+        key = (frame_w, frame_h, len(boxes), tuple(boxes))
         if self._adaptive_sampler is None or self._adaptive_key != key:
             self._adaptive_sampler = AdaptiveSampler(boxes, frame_w, frame_h)
             self._adaptive_key = key
@@ -1805,7 +1825,7 @@ class LedWorker(QThread):
             try:
                 port = int(raw.get("port", 21324))
                 count = max(1, min(MAX_DRGB_LEDS, int(raw.get("led_count", 90))))
-                offset = max(0, int(raw.get("offset", 0)))
+                offset = max(0, min(count - 1, int(raw.get("offset", 0))))
                 monitor_index = max(0, int(raw.get("monitor_index", 0)))
             except (TypeError, ValueError):
                 continue
@@ -1906,15 +1926,18 @@ class LedWorker(QThread):
                     item["connected"] = controller.is_connected
                 count = int(item["led_count"])
                 offset = int(item["offset"])
+                active = max(1, count - offset)
                 if int(item.get("monitor_index", 0)) != primary_monitor:
                     values = self._extra_monitor_pixels(item)
                     if values is None:
                         continue
                 else:
                     values = list(pixels)
-                values = list(values)[:count]
-                if len(values) < count:
-                    values.extend([(0, 0, 0)] * (count - len(values)))
+                # pixels/send_pixels уже содержат offset для основной ленты.
+                # Отбрасываем его один раз и добавляем ровно один раз ниже.
+                values = list(values)[offset:offset + active]
+                if len(values) < active:
+                    values.extend([(0, 0, 0)] * (active - len(values)))
                 if offset:
                     values = [(0, 0, 0)] * offset + values
                 controller.send_frame(values)
@@ -1932,7 +1955,21 @@ class LedWorker(QThread):
         """
         target = self.wled if self._strip_mode == "wled" else self.wled_serial
         if not self.strip_mapper.led_boxes:
-            target.send_single_color(*fallback_color)
+            offset = max(0, int(self.config.get("led_start_offset", 0)))
+            active = max(1, int(target.led_count) - offset)
+            fallback = list(limit_power([tuple(fallback_color)] * active, self.config))
+            send_pixels = self._with_led_offset(fallback)
+            started = time.perf_counter()
+            sent = target.send_frame(send_pixels)
+            self._send_extra_pixels(send_pixels)
+            latency = (time.perf_counter() - started) * 1000.0
+            self._last_pixels = fallback
+            self._current_ma = estimate_current_ma(send_pixels, self.config)
+            self._note_frame(sent, latency)
+            now = time.monotonic()
+            if now - self._last_strip_preview_emit > self._strip_preview_interval:
+                self._last_strip_preview_emit = now
+                self.strip_pixels_updated.emit(fallback)
             return
 
         sampling_mode = self.config.get("led_sampling_mode", "average")
@@ -2154,10 +2191,10 @@ class LedWorker(QThread):
         avg = tuple(int(sum(p[i] for p in pixels) / count) for i in range(3))
         self.color_updated.emit(*avg)
 
-        if self._strip_mode in ("wled", "wled_serial") and self.strip_mapper.led_boxes:
+        if self._strip_mode in ("wled", "wled_serial"):
             target = self.wled if self._strip_mode == "wled" else self.wled_serial
             started = time.perf_counter()
-            send_pixels = self._with_led_offset(pixels)
+            send_pixels = self._with_led_offset(limit_power(pixels, self.config))
             sent = target.send_frame(send_pixels)
             self._send_extra_pixels(send_pixels)
             self._note_frame(sent, (time.perf_counter() - started) * 1000.0)
@@ -2165,6 +2202,7 @@ class LedWorker(QThread):
             self.strip_pixels_updated.emit(pixels)
         else:
             # BLE умеет только один цвет на всю ленту
+            avg = tuple(limit_power([avg], self.config)[0])
             await self._send_to_current_strip(*avg)
 
     def _compute_spectrum_pixels(self, state, audio_cfg):
@@ -2172,7 +2210,10 @@ class LedWorker(QThread):
         bands = state.spectrum
         if not bands:
             return []
-        count = len(self.strip_mapper.led_boxes) or int(self.config.get("wled_led_count", 90))
+        count = len(self.strip_mapper.led_boxes) or max(
+            1, int(self.config.get("wled_led_count", 90))
+            - max(0, int(self.config.get("led_start_offset", 0)))
+        )
         count = max(1, count)
         n_bands = len(bands)
 

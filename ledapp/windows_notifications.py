@@ -83,14 +83,22 @@ class WindowsNotificationMonitor:
             self._status("denied", self.last_error)
             return
         self._status("connected", "")
+        first_batch = True
         while self._running and not self._stop.is_set():
             try:
                 items = await listener.get_notifications_async(NotificationKinds.TOAST)
                 for item in items or []:
-                    key = (int(getattr(item, "id", 0)), str(getattr(item, "creation_time", "")))
+                    try:
+                        item_id = int(getattr(item, "id", 0))
+                    except (TypeError, ValueError):
+                        continue
+                    key = (item_id, str(getattr(item, "creation_time", "")))
                     if key in self._seen:
                         continue
                     self._seen.add(key)
+                    # При включении не подсвечиваем всю историю Action Center.
+                    if first_batch:
+                        continue
                     app = ""
                     try:
                         app = item.app_info.display_name or ""
@@ -107,9 +115,10 @@ class WindowsNotificationMonitor:
                     if callable(self.on_notification):
                         try:
                             self.on_notification({"app": app, "text": text,
-                                                  "id": key[0]})
+                                                  "id": item_id})
                         except Exception:
                             log.exception("Windows notification callback")
+                first_batch = False
                 if len(self._seen) > 500:
                     self._seen = set(list(self._seen)[-200:])
             except Exception as exc:

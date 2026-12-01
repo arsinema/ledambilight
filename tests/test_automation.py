@@ -30,6 +30,22 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(len(matches), 1)
         self.assertEqual(matches[0].action["delta"], 10)
         self.assertEqual(engine.handle("process", {"process": "opera.exe"}, {}, now=101), [])
+        self.assertEqual(engine.handle("telegram", {"text": "cs2"}, {}, now=102), [])
+
+    def test_empty_telegram_filter_does_not_match_other_events(self):
+        rule = Rule(id="t", trigger={"type": "telegram", "value": ""},
+                    actions=[{"type": "notification"}], cooldown=0)
+        engine = AutomationEngine(self._config([rule]))
+        self.assertEqual(engine.handle("process", {"process": "chrome.exe"}, {}, now=1), [])
+        self.assertEqual(len(engine.handle("telegram", {"text": "hi"}, {}, now=2)), 1)
+
+    def test_cooldown_survives_reload(self):
+        rule = Rule(id="r", trigger={"type": "process", "value": "cs2"},
+                    actions=[{"type": "notification"}], cooldown=30)
+        engine = AutomationEngine(self._config([rule]))
+        self.assertEqual(len(engine.handle("process", {"process": "cs2"}, {}, now=100)), 1)
+        engine.reload()
+        self.assertEqual(engine.handle("process", {"process": "cs2"}, {}, now=105), [])
 
     def test_cooldown(self):
         rule = Rule(id="r", trigger={"type": "process", "value": "cs2"},

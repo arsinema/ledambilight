@@ -62,7 +62,7 @@ class Layer:
                 "spotify": "spotify_palette",
                 "solid": "solid",
                 "gradient": "gradient",
-            }.get(self.type, "solid")
+            }.get(self.type, "breathing")
         return self
 
     def to_dict(self):
@@ -87,7 +87,7 @@ class Layer:
             effect=str(data.get("effect") or ""),
             params=data.get("params") if isinstance(data.get("params"), dict) else {},
             mask=data.get("mask") if isinstance(data.get("mask"), dict) else {},
-            z=data.get("z", 0),
+            z=data.get("z", -1),
         ).normalized()
 
 
@@ -114,7 +114,7 @@ class Composition:
                 item = layer.normalized()
             else:
                 item = Layer.from_dict(layer)
-            item.z = item.z if item.z else index
+            item.z = index if item.z < 0 else item.z
             # Звуковой слой — это добавка к базе, а не замена: в тишине
             # audio_bars возвращает чёрный и при normal полностью гасил Spotify.
             if item.type == "audio" and item.blend == "normal":
@@ -138,7 +138,12 @@ class Composition:
     def from_dict(cls, data):
         if not isinstance(data, dict):
             data = {}
-        layers = [Layer.from_dict(item) for item in data.get("layers") or []]
+        raw_layers = data.get("layers") or []
+        if isinstance(raw_layers, dict):
+            raw_layers = list(raw_layers.values())
+        if not isinstance(raw_layers, list):
+            raw_layers = []
+        layers = [Layer.from_dict(item) for item in raw_layers]
         return cls(
             id=data.get("id") or uuid.uuid4().hex[:12],
             name=data.get("name", "Композиция"),

@@ -38,6 +38,8 @@ DEFAULT_IGNORE = {
     "dwm.exe", "winlogon.exe", "csrss.exe", "svchost.exe", "lockapp.exe",
     "searchhost.exe", "shellexperiencehost.exe", "startmenuexperiencehost.exe",
     "textinputhost.exe", "systemsettings.exe", "backgroundtaskhost.exe",
+    "snippingtool.exe", "screenclippinghost.exe", "gamebar.exe",
+    "gamebarftserver.exe", "widgets.exe", "phoneexperiencehost.exe",
     # Полноэкранные рабочие приложения — не игры.
     "fbuddy crm.exe", "electron.exe", "notion.exe", "slack.exe", "code.exe",
     "cursor.exe", "obs64.exe", "studio64.exe", "blender.exe", "photoshop.exe",
@@ -57,6 +59,11 @@ def _is_fullscreen(hwnd):
     if not HAS_WIN_APIS or not hwnd:
         return False
     try:
+        # Обычное maximized-окно с заголовком/рамкой не должно считаться игрой:
+        # оно тоже почти вплотную закрывает монитор, но это рабочий стол.
+        style = win32gui.GetWindowLong(hwnd, win32con.GWL_STYLE)
+        if style & win32con.WS_CAPTION:
+            return False
         left, top, right, bottom = win32gui.GetWindowRect(hwnd)
         monitor = win32api.MonitorFromWindow(hwnd, win32con.MONITOR_DEFAULTTONEAREST)
         info = win32api.GetMonitorInfo(monitor)

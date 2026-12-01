@@ -121,6 +121,8 @@ class SceneRenderer:
         self._last_comp_id = None
         self._switch_at = 0.0
         self._last_time = None
+        self._transition_from = None
+        self._transition_start = 0.0
 
     def render(self, composition, screen_pixels=None, audio=None,
                palette=None, now=None, led_count=None):
@@ -172,18 +174,36 @@ class SceneRenderer:
             weights = _mask_weights(layer.mask, n)
             base = blend(base, values, layer.blend, layer.opacity * weights)
 
-        if self._last is not None and self._last_comp_id == composition.id:
+        # Смена композиции или количества диодов не должна оставлять
+        # _last от старой формы: иначе blend падает на каждом следующем кадре.
+        if self._last is not None and self._last.shape != base.shape:
+            self._last = None
+            self._transition_from = None
+
+        if (self._last is not None and composition.id != self._last_comp_id
+                and composition.transition_ms > 0):
+            self._transition_from = self._last.copy()
+            self._transition_start = now
+            self._last_comp_id = composition.id
+
+        if self._transition_from is not None:
+            duration = max(1, composition.transition_ms) / 1000.0
+            elapsed = max(0.0, now - self._transition_start)
+            if elapsed < duration:
+                alpha = elapsed / duration
+                base = self._transition_from * (1.0 - alpha) + base * alpha
+            else:
+                self._transition_from = None
+        elif self._last is not None and self._last_comp_id == composition.id:
             # Мягкое сглаживание только на уровне композиции, без лишней
             # инерции у эффектов с собственным временем.
             base = self._last * 0.15 + base * 0.85
-        elif self._last is not None and composition.transition_ms > 0:
-            elapsed = max(0.0, (now - self._switch_at) * 1000.0)
-            alpha = min(1.0, elapsed / max(1, composition.transition_ms))
-            base = self._last * (1.0 - alpha) + base * alpha
 
         if self._last_comp_id != composition.id:
             self._last_comp_id = composition.id
             self._switch_at = now
+        elif self._transition_from is None:
+            self._transition_from = None
         self._last = base.copy()
         self._last_time = now
         return np.clip(base, 0.0, 255.0)

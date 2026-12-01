@@ -12,7 +12,9 @@
 import copy
 import json
 import logging
+import math
 import os
+import re
 import shutil
 import sys
 
@@ -508,8 +510,11 @@ def _to_number(value, default, as_int):
     if isinstance(value, bool):
         return default
     try:
-        return int(float(value)) if as_int else float(value)
-    except (TypeError, ValueError):
+        number = int(float(value)) if as_int else float(value)
+        if not math.isfinite(float(number)):
+            return default
+        return number
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -532,7 +537,8 @@ def _sanitize(config):
         config["game_processes"] = list(DEFAULT_CONFIG["game_processes"])
     else:
         config["game_processes"] = [
-            str(item).strip() for item in config["game_processes"] if str(item).strip()
+            str(item).strip() for item in config["game_processes"]
+            if item is not None and str(item).strip()
         ]
 
     for key, (low, high, default) in _INT_RANGES.items():
@@ -563,13 +569,45 @@ def _sanitize(config):
     if ui.get("theme") not in ("light", "midnight", "ocean", "plum", "forest"):
         ui["theme"] = "light"
     accent = str(ui.get("accent", "#2b6fd6") or "#2b6fd6")
-    if not (len(accent) == 7 and accent.startswith("#")):
-        accent = "#2b6fd6"
-    try:
-        int(accent[1:], 16)
-    except ValueError:
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", accent):
         accent = "#2b6fd6"
     ui["accent"] = accent.lower()
+
+    # Вложенные секции 2.0: повреждённый null/строка не должны ронять GUI
+    # уже после старта (например, integrations.spotify.get()).
+    integrations = config.setdefault("integrations", {})
+    for key in ("spotify", "telegram", "windows_notifications"):
+        if not isinstance(integrations.get(key), dict):
+            integrations[key] = copy.deepcopy(
+                DEFAULT_CONFIG["integrations"][key]
+            )
+    telegram = integrations["telegram"]
+    telegram["chat_id"] = str(telegram.get("chat_id", "") or "").strip()
+
+    extra = config.get("extra_wleds")
+    if not isinstance(extra, list):
+        config["extra_wleds"] = []
+    else:
+        config["extra_wleds"] = [item for item in extra if isinstance(item, dict)]
+
+    composer = config.setdefault("scene_composer", {})
+    if not isinstance(composer.get("compositions"), list):
+        composer["compositions"] = copy.deepcopy(
+            DEFAULT_CONFIG["scene_composer"]["compositions"]
+        )
+    composer["active"] = str(composer.get("active", "") or "")
+
+    automation = config.setdefault("automation", {})
+    if not isinstance(automation.get("rules"), list):
+        automation["rules"] = copy.deepcopy(DEFAULT_CONFIG["automation"]["rules"])
+
+    game_mode = config.setdefault("game_mode", {})
+    if not isinstance(game_mode.get("profiles"), dict):
+        game_mode["profiles"] = {}
+
+    for key in ("app_scenes", "app_title_scenes"):
+        if not isinstance(config.get(key), dict):
+            config[key] = {}
 
     last_scene = config.get("last_scene", "")
     if not isinstance(last_scene, str):
@@ -579,6 +617,8 @@ def _sanitize(config):
     region = config.get("capture_region")
     if region is not None:
         try:
+            if not isinstance(region, (list, tuple)) or len(region) != 4:
+                raise ValueError("region must be four numbers")
             left, top, width, height = (int(v) for v in region)
         except (TypeError, ValueError):
             log.warning("Некорректная область захвата %r, беру весь экран", region)

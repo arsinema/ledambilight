@@ -399,6 +399,8 @@ QLineEdit#sidebarSearch:focus {
     border-color: #2b6fd6;
 }
 
+QLabel#deviceMode { color: #8fb8ff; }
+
 """
 
 THEME_TINTS = {
@@ -491,9 +493,6 @@ QFrame#pageHelp { background: #ffffff; }
 QTextBrowser#guideBrowser { background: #ffffff; color: #1f2430; }
 QLineEdit#sidebarSearch { background: #ffffff; color: #1f2430; }
 QPushButton[active="true"] { color: #1f2430; }
-
-QLabel#deviceMode { color: #8fb8ff; }
-
 """
 
 def build_stylesheet(theme="light", accent="#2b6fd6"):

@@ -24,9 +24,19 @@ class TelegramBot:
         self._running = False
         self._stop = threading.Event()
         self._outbox = queue.Queue()
-        self._offset = 0
+        try:
+            self._offset = int(secrets.get_secret("telegram_offset") or 0)
+        except (TypeError, ValueError):
+            self._offset = 0
         self.last_error = ""
         self._generation = 0
+        self._saved_offset = self._offset
+
+    def _safe_error(self, value):
+        text = str(value or "")
+        if self.token:
+            text = text.replace(self.token, "***")
+        return text[:500]
 
     # ------------------------------------------------------------------
 
@@ -48,6 +58,9 @@ class TelegramBot:
             return False
         if not self.chat_id:
             self.chat_id = secrets.get_secret("telegram_chat_id")
+        if not self.chat_id:
+            self.last_error = "не указан chat_id — бот не будет принимать команды"
+            return False
         self._running = True
         self._stop.clear()
         self._generation += 1
@@ -107,8 +120,8 @@ class TelegramBot:
                             "disable_web_page_preview": True,
                         }, timeout=15)
                     except Exception as exc:
-                        self.last_error = str(exc)
-                        log.warning("Telegram send: %s", exc)
+                        self.last_error = self._safe_error(exc)
+                        log.warning("Telegram send: %s", self.last_error)
                 updates = self._api("getUpdates", {
                     "offset": self._offset, "timeout": 5,
                     "allowed_updates": ["message"],
@@ -127,15 +140,22 @@ class TelegramBot:
                             self.on_message(str(chat), text, sender)
                         except Exception:
                             log.exception("Telegram callback")
+                if self._offset != self._saved_offset:
+                    try:
+                        secrets.set_secret("telegram_offset", str(self._offset))
+                        self._saved_offset = self._offset
+                    except Exception:
+                        pass
                 self.last_error = ""
                 if callable(self.on_status):
                     self.on_status("connected", "")
             except Exception as exc:
-                self.last_error = str(exc)
-                log.warning("Telegram polling: %s", exc)
+                self.last_error = self._safe_error(exc)
+                log.warning("Telegram polling: %s", self.last_error)
                 if callable(self.on_status):
-                    self.on_status("error", str(exc))
+                    self.on_status("error", self.last_error)
                 time.sleep(3)
-        self._running = False
-        if callable(self.on_status):
-            self.on_status("stopped", "")
+        if generation == self._generation:
+            self._running = False
+            if callable(self.on_status):
+                self.on_status("stopped", "")

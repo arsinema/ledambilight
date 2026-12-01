@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import uuid
+
 from PyQt5.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QListWidget,
@@ -156,6 +158,7 @@ class AutomationWidget(QWidget):
         self.action_type = QComboBox()
         for key, label in ACTION_TYPES.items():
             self.action_type.addItem(label, key)
+        self.action_type.currentIndexChanged.connect(self._on_action_type)
         arow.addWidget(self.action_type, 1)
         aadd = QPushButton("+ действие")
         aadd.clicked.connect(self._add_action)
@@ -251,7 +254,10 @@ class AutomationWidget(QWidget):
             self.audio_op.setCurrentIndex(
                 max(0, self.audio_op.findData(rule.trigger.get("op", ">")))
             )
-            self.audio_value.setValue(float(rule.trigger.get("value", 0.35) or 0.0))
+            try:
+                self.audio_value.setValue(float(rule.trigger.get("value", 0.35) or 0.0))
+            except (TypeError, ValueError):
+                self.audio_value.setValue(0.35)
             self.game_event.setCurrentIndex(
                 max(0, self.game_event.findData(rule.trigger.get("event", "start")))
             )
@@ -314,7 +320,9 @@ class AutomationWidget(QWidget):
         self.action_text.setEnabled(True)
         self.brightness_delta.setEnabled(True)
         atype = action.get("type", "notification")
+        self.action_type.blockSignals(True)
         self.action_type.setCurrentIndex(max(0, self.action_type.findData(atype)))
+        self.action_type.blockSignals(False)
         self.action_target.setText(str(
             action.get("composition") or action.get("scene") or ""
         ))
@@ -422,14 +430,15 @@ class AutomationWidget(QWidget):
         if rule is None:
             return
         ctype = self.condition_type.currentData() or ""
+        rest = list(rule.conditions[1:])
         if not ctype:
-            rule.conditions = []
+            rule.conditions = rest
             self.condition_value.setEnabled(False)
         else:
             rule.conditions = [{
                 "type": ctype,
                 "value": self.condition_value.text().strip(),
-            }]
+            }] + rest
             self.condition_value.setEnabled(True)
         self._changed()
 
@@ -453,6 +462,20 @@ class AutomationWidget(QWidget):
         self._refresh_actions()
         self._changed()
 
+    def _on_action_type(self, *_):
+        if self._loading:
+            return
+        rule = self._current()
+        row = self.actions_list.currentRow()
+        if rule is None or row < 0 or row >= len(rule.actions):
+            return
+        atype = self.action_type.currentData() or "notification"
+        if rule.actions[row].get("type") == atype:
+            return
+        rule.actions[row] = {"type": atype, **ACTION_FIELDS.get(atype, {})}
+        self._refresh_action_form()
+        self._changed()
+
     def _on_action_value(self, *_):
         rule = self._current()
         action = self._selected_action()
@@ -471,7 +494,7 @@ class AutomationWidget(QWidget):
 
     def _add_rule(self):
         rule = Rule(
-            id=f"rule-{len(self._rules) + 1}", name="Новое правило",
+            id=f"rule-{uuid.uuid4().hex[:8]}", name="Новое правило",
             trigger={"type": "process", "value": ""},
             actions=[{"type": "notification", "text": "Событие"}],
         ).normalized()
@@ -485,7 +508,7 @@ class AutomationWidget(QWidget):
         if rule is None:
             return
         clone = Rule.from_dict(rule.to_dict())
-        clone.id = f"{rule.id}-copy-{len(self._rules)}"
+        clone.id = f"{rule.id}-{uuid.uuid4().hex[:6]}"
         clone.name = f"{rule.name} (копия)"
         self._rules.append(clone)
         self._refresh_rules()
@@ -496,7 +519,7 @@ class AutomationWidget(QWidget):
         rule = self._current()
         if rule is None:
             return
-        self._rules = [item for item in self._rules if item.id != rule.id]
+        self._rules = [item for item in self._rules if item is not rule]
         self._refresh_all()
         self._changed()
 

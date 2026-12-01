@@ -104,9 +104,15 @@ class MqttBridge:
         if self._client is not None:
             return True
         try:
-            client = mqtt.Client()
+            version = getattr(mqtt, "CallbackAPIVersion", None)
+            if version is not None:
+                client = mqtt.Client(version.VERSION1)
+            else:
+                client = mqtt.Client()
             client.on_connect = self._on_connect
             client.on_message = self._on_message
+            client.on_disconnect = self._on_disconnect
+            client.will_set(f"{self.prefix}/availability", "offline", retain=True)
             client.connect_async(self.host, self.port, keepalive=30)
             client.loop_start()
             self._client = client
@@ -150,6 +156,10 @@ class MqttBridge:
             log.info("MQTT подключён")
         else:
             log.warning("MQTT вернул код %s", rc)
+
+    def _on_disconnect(self, client, userdata, rc):
+        self._connected = False
+        log.info("MQTT отключён (rc=%s)", rc)
 
     def _publish_discovery(self, client):
         """Публикует конфиг light-сущности для Home Assistant."""

@@ -15,6 +15,8 @@ log = logging.getLogger(__name__)
 
 try:
     import win32gui
+    import win32process
+    import psutil
     HAS_WIN32 = True
 except Exception:
     HAS_WIN32 = False
@@ -72,8 +74,17 @@ class TelegramDesktopMonitor:
                 if not win32gui.IsWindowVisible(hwnd):
                     return
                 title = win32gui.GetWindowText(hwnd) or ""
-                if "telegram" in title.lower():
-                    titles.append(title)
+                if "telegram" not in title.lower():
+                    return
+                # Не путать Telegram Desktop с вкладкой браузера/страницей лога.
+                _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                try:
+                    process = psutil.Process(pid).name().lower()
+                except Exception:
+                    return
+                if "telegram" not in process:
+                    return
+                titles.append(title)
             except Exception:
                 pass
 

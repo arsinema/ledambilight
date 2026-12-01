@@ -83,6 +83,7 @@ class HotkeyFilter(QAbstractNativeEventFilter, QObject):
     def _register(self):
         user32 = ctypes.windll.user32
         ok_all = True
+        any_registered = False
         for hotkey_id, (key, mods) in _KEYS.items():
             vk = VK_CODES.get(key)
             if vk is None:
@@ -92,7 +93,9 @@ class HotkeyFilter(QAbstractNativeEventFilter, QObject):
                 log.warning("Не удалось занять горячую клавишу %s",
                             BINDINGS[hotkey_id][0])
                 ok_all = False
-        self._registered = True
+            else:
+                any_registered = True
+        self._registered = any_registered
         if ok_all:
             log.info("Горячие клавиши включены")
 

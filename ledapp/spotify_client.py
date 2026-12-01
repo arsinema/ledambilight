@@ -321,8 +321,9 @@ class SpotifyClient:
                 log.warning("Spotify poll: %s", exc)
                 self._status("error", str(exc))
             self._stop.wait(2.0)
-        self._running = False
-        self._status("stopped", "")
+        if generation == self._generation:
+            self._running = False
+            self._status("stopped", "")
 
     def poll(self):
         payload = self._api("GET", "/me/player", params={"market": "from_token"})

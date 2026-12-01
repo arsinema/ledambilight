@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import uuid
+
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QColor, QPainter
 from PyQt5.QtWidgets import (
@@ -379,7 +381,7 @@ class ComposerWidget(QWidget):
 
     def _add_comp(self):
         comp = Composition(
-            id=f"scene-{len(self._comps) + 1}", name="Новая композиция",
+            id=f"scene-{uuid.uuid4().hex[:8]}", name="Новая композиция",
             layers=[Layer(id="screen", type="screen", effect="screen")],
         ).normalized()
         self._comps.append(comp)
@@ -392,7 +394,7 @@ class ComposerWidget(QWidget):
         if comp is None:
             return
         clone = Composition.from_dict(comp.to_dict())
-        clone.id = f"{comp.id}-copy-{len(self._comps)}"
+        clone.id = f"{comp.id}-{uuid.uuid4().hex[:6]}"
         clone.name = f"{comp.name} (копия)"
         self._comps.append(clone)
         self._section()["active"] = clone.id
@@ -417,7 +419,7 @@ class ComposerWidget(QWidget):
             return
         layer_type = self.layer_type_combo.currentData() or "effect"
         layer = _default_layer(layer_type)
-        layer.id = f"{layer_type}-{len(comp.layers) + 1}"
+        layer.id = f"{layer_type}-{uuid.uuid4().hex[:8]}"
         layer.z = len(comp.layers)
         comp.layers.append(layer)
         self._refresh_layers(comp)
@@ -429,7 +431,7 @@ class ComposerWidget(QWidget):
         layer = self._selected_layer()
         if comp is None or layer is None or len(comp.layers) <= 1:
             return
-        comp.layers.remove(layer)
+        comp.layers = [item for item in comp.layers if item is not layer]
         self._refresh_layers(comp)
         self._changed()
 

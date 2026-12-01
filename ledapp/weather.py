@@ -133,8 +133,9 @@ class WeatherMonitor:
                 color = fetch_weather_color(self.city)
                 if generation != self._generation:
                     return
-                with self._lock:
-                    self._color = color
+                if color is not None:
+                    with self._lock:
+                        self._color = color
             for _ in range(int(self.refresh_minutes * 60)):
                 if not self._running or generation != self._generation:
                     return

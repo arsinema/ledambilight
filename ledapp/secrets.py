@@ -92,10 +92,15 @@ def set_secret(name, value):
     with _LOCK:
         data = _load()
         if value:
-            data[str(name)] = protect(value)
+            protected = protect(value)
+            if not protected:
+                log.error("Секрет %r не сохранён: DPAPI недоступен", name)
+                return False
+            data[str(name)] = protected
         else:
             data.pop(str(name), None)
         _save(data)
+        return True
 
 
 def delete_secret(name):

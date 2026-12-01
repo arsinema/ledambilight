@@ -145,6 +145,7 @@ class AudioCapture:
         # Ханнинга и частотная сетка FFT пересчитывались на КАЖДОМ чанке
         # (~43 раза в секунду), хотя они всегда одного размера. Экономит
         # заметную долю CPU при включённом аудио-режиме.
+        self._sample_rate = SAMPLE_RATE
         self._hanning_window = np.hanning(CHUNK_SIZE)
         self._freqs = np.fft.rfftfreq(CHUNK_SIZE, d=1.0 / SAMPLE_RATE)
         self._bass_mask = (self._freqs >= 20) & (self._freqs < 250)
@@ -153,13 +154,8 @@ class AudioCapture:
 
         # Полосы спектроанализатора: логарифмическая сетка (как в эквалайзерах),
         # чтобы низкие частоты не занимали весь диапазон
-        edges = np.geomspace(SPECTRUM_LOW_HZ, SPECTRUM_HIGH_HZ, SPECTRUM_BANDS + 1)
-        indices = np.searchsorted(self._freqs, edges)
         self._spectrum_slices = []
-        for i in range(SPECTRUM_BANDS):
-            start = int(min(indices[i], len(self._freqs) - 1))
-            end = int(max(start + 1, min(indices[i + 1], len(self._freqs))))
-            self._spectrum_slices.append((start, end))
+        self._configure_rate(SAMPLE_RATE)
         # Автоматическая подстройка под громкость: общий пик по всем полосам
         self._spectrum_peak = 1e-4
         self._sm_spectrum = np.zeros(SPECTRUM_BANDS, dtype=np.float64)
@@ -190,6 +186,25 @@ class AudioCapture:
             self.input_gain = max(0.5, min(8.0, float(audio_cfg.get("input_gain", 2.0))))
         except (TypeError, ValueError):
             self.input_gain = 2.0
+
+    def _configure_rate(self, rate):
+        """Пересчитывает FFT-сетку при откате с 48 на 44.1 кГц."""
+        try:
+            rate = int(rate) or SAMPLE_RATE
+        except (TypeError, ValueError):
+            rate = SAMPLE_RATE
+        self._sample_rate = rate
+        self._freqs = np.fft.rfftfreq(CHUNK_SIZE, d=1.0 / rate)
+        self._bass_mask = (self._freqs >= 20) & (self._freqs < 250)
+        self._mid_mask = (self._freqs >= 250) & (self._freqs < 4000)
+        self._treble_mask = (self._freqs >= 4000) & (self._freqs < 16000)
+        edges = np.geomspace(SPECTRUM_LOW_HZ, SPECTRUM_HIGH_HZ, SPECTRUM_BANDS + 1)
+        indices = np.searchsorted(self._freqs, edges)
+        self._spectrum_slices = []
+        for i in range(SPECTRUM_BANDS):
+            start = int(min(indices[i], len(self._freqs) - 1))
+            end = int(max(start + 1, min(indices[i + 1], len(self._freqs))))
+            self._spectrum_slices.append((start, end))
 
     def start(self):
         if _soundcard() is None:
@@ -263,15 +278,18 @@ class AudioCapture:
                 log.info("Аудио-реакция: loopback %s", speaker.name)
 
             recorder = None
+            chosen_rate = SAMPLE_RATE
             for rate in (SAMPLE_RATE, 44100):
                 try:
                     recorder = mic.recorder(samplerate=rate)
+                    chosen_rate = rate
                     log.info("Аудио-реакция: частота %s Гц", rate)
                     break
                 except Exception as exc:
                     log.warning("Не удалось открыть звук на %s Гц: %s", rate, exc)
             if recorder is None:
                 raise RuntimeError("Аудиокарта не открылась ни на 48, ни на 44.1 кГц")
+            self._configure_rate(chosen_rate)
 
             with recorder as active:
                 while self._running and generation == self._generation:
@@ -314,7 +332,7 @@ class AudioCapture:
             self._detect_beat(spectrum)
         else:
             # Редкий случай другого размера чанка - считаем как раньше, на лету
-            freqs = np.fft.rfftfreq(len(mono), d=1.0 / SAMPLE_RATE)
+            freqs = np.fft.rfftfreq(len(mono), d=1.0 / self._sample_rate)
             bass = self._band_energy(spectrum, freqs, 20, 250, self.bass_gain)
             mid = self._band_energy(spectrum, freqs, 250, 4000, self.mid_gain)
             treble = self._band_energy(spectrum, freqs, 4000, 16000, self.treble_gain)

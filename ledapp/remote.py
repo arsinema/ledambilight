@@ -190,7 +190,14 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            self._send(400, json.dumps({"error": "bad content-length"}))
+            return
+        if length < 0 or length > 64 * 1024:
+            self._send(413, json.dumps({"error": "payload too large"}))
+            return
         raw = self.rfile.read(length) if length else b"{}"
         try:
             payload = json.loads(raw.decode("utf-8") or "{}")

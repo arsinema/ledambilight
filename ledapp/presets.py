@@ -7,9 +7,10 @@
 
 import copy
 import datetime as _dt
+import math
 
 from . import __version__
-from .config import _sanitize
+from .config import _deep_merge, _sanitize
 
 PRESET_FORMAT = "ledambilight-preset"
 PRESET_VERSION = 1
@@ -59,6 +60,13 @@ def _validate_mapping(mapping):
         raise ValueError("в маппинге нет корректных led_count/screen_width/screen_height")
     if led_count < 1 or screen_w < 1 or screen_h < 1:
         raise ValueError("размеры маппинга должны быть положительными")
+    if led_count > 1000:
+        raise ValueError("в маппинге слишком много диодов")
+    try:
+        strip_width = int(mapping.get("strip_width", 10) or 10)
+    except (TypeError, ValueError):
+        raise ValueError("strip_width должен быть целым числом")
+    strip_width = max(1, min(200, strip_width))
     raw_path = mapping.get("led_path")
     if not isinstance(raw_path, list) or len(raw_path) < 2:
         raise ValueError("в маппинге должен быть путь минимум из 2 точек")
@@ -67,14 +75,17 @@ def _validate_mapping(mapping):
         if not isinstance(point, (list, tuple)) or len(point) < 2:
             raise ValueError("точки маппинга должны быть парами [x, y]")
         try:
-            path.append((float(point[0]), float(point[1])))
-        except (TypeError, ValueError):
+            x, y = float(point[0]), float(point[1])
+        except (TypeError, ValueError, OverflowError):
             raise ValueError("координаты маппинга должны быть числами")
+        if not (math.isfinite(x) and math.isfinite(y)):
+            raise ValueError("координаты маппинга должны быть конечными числами")
+        path.append((x, y))
     return {
         "led_count": led_count,
         "screen_width": screen_w,
         "screen_height": screen_h,
-        "strip_width": int(mapping.get("strip_width", 10) or 10),
+        "strip_width": strip_width,
         "exact_positions": bool(mapping.get("exact_positions", False)),
         "led_path": path,
     }
@@ -127,7 +138,11 @@ def apply_preset(config, data):
     preset = validate_preset(data)
     new_config = copy.deepcopy(config)
     for key, value in preset["settings"].items():
-        new_config[key] = copy.deepcopy(value)
+        if (isinstance(value, dict)
+                and isinstance(new_config.get(key), dict)):
+            new_config[key] = _deep_merge(new_config[key], copy.deepcopy(value))
+        else:
+            new_config[key] = copy.deepcopy(value)
     return _sanitize(new_config)
 
 

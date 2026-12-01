@@ -32,6 +32,7 @@ class GameSetupPanel(QWidget):
         )
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
         self.setStyleSheet("""
             QWidget#gameCard {
                 background: rgba(22, 24, 30, 0.97);

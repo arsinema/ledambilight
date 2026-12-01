@@ -155,6 +155,19 @@ def _time_in_range(now, start, end):
 def _match_trigger(rule, event, payload, now):
     trigger = rule.trigger
     ttype = trigger.get("type", "process")
+    expected_event = {
+        "process": "process",
+        "window_title": "window_title",
+        "game": "game",
+        "time": "time",
+        "audio": "audio",
+        "spotify": "spotify",
+        "telegram": "telegram",
+        "notification": "notification",
+        "wled_lost": "wled_lost",
+    }.get(ttype)
+    if expected_event is not None and event != expected_event:
+        return False
     value = _as_text(trigger.get("value", ""))
     if ttype == "process":
         process = _as_text(payload.get("process"))
@@ -190,7 +203,7 @@ def _match_trigger(rule, event, payload, now):
             return False
         return not value or value in _as_text(payload.get("track"))
     if ttype == "telegram":
-        return bool(value) and value in _as_text(payload.get("text"))
+        return not value or value in _as_text(payload.get("text"))
     if ttype == "notification":
         app = _as_text(trigger.get("app"))
         text = _as_text(payload.get("text"))
@@ -198,7 +211,7 @@ def _match_trigger(rule, event, payload, now):
             return False
         return not value or value in text
     if ttype == "wled_lost":
-        return True
+        return event == "wled_lost"
     return False
 
 
@@ -206,13 +219,13 @@ def _condition_ok(condition, context, now):
     ctype = condition.get("type", "")
     value = _as_text(condition.get("value"))
     if ctype == "process":
-        return value in _as_text(context.get("process"))
+        return bool(value) and value in _as_text(context.get("process"))
     if ctype == "title":
-        return value in _as_text(context.get("title"))
+        return bool(value) and value in _as_text(context.get("title"))
     if ctype == "composition":
-        return value == _as_text(context.get("composition"))
+        return bool(value) and value == _as_text(context.get("composition"))
     if ctype == "scene":
-        return value == _as_text(context.get("scene"))
+        return bool(value) and value == _as_text(context.get("scene"))
     if ctype == "audio":
         try:
             return float(context.get("volume", 0.0)) >= float(condition.get("value", 0.0))
@@ -221,7 +234,8 @@ def _condition_ok(condition, context, now):
     if ctype == "time":
         return _time_in_range(now, condition.get("from", "00:00"),
                               condition.get("to", "23:59"))
-    return True
+    # Неизвестное/пустое условие не должно молча разрешать действие.
+    return False
 
 
 @dataclass
@@ -236,8 +250,12 @@ class AutomationEngine:
         self.reload()
 
     def reload(self):
+        old_last = {rule.id: rule.last_run for rule in getattr(self, "rules", [])}
         section = (self.config or {}).get("automation", {})
         self.rules = [Rule.from_dict(item) for item in section.get("rules") or []]
+        for rule in self.rules:
+            if rule.id in old_last:
+                rule.last_run = old_last[rule.id]
         self.rules.sort(key=lambda rule: -rule.priority)
         self._last_time_rule = 0.0
 
@@ -256,7 +274,7 @@ class AutomationEngine:
         for rule in self.rules:
             if not rule.enabled:
                 continue
-            if now - rule.last_run < rule.cooldown:
+            if rule.last_run and now - rule.last_run < rule.cooldown:
                 continue
             if not _match_trigger(rule, event, payload, wall):
                 continue

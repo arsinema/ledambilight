@@ -153,12 +153,18 @@ class TestPatternWindow(QWidget):
     тем, как лента наклеена физически.
     """
 
+    closed = pyqtSignal()
+
     def __init__(self, data, parent=None):
         super().__init__(parent, Qt.Window | Qt.FramelessWindowHint)
         self._data = data or {}
         self.setStyleSheet("background-color: black;")
         self.setCursor(Qt.BlankCursor)
         self.setWindowTitle("Схема раскладки ленты")
+
+    def closeEvent(self, event):  # noqa: N802
+        self.closed.emit()
+        super().closeEvent(event)
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key_Escape, Qt.Key_Space, Qt.Key_Return):
@@ -843,6 +849,7 @@ class MainWindow(QMainWindow):
     telegram_message_received = pyqtSignal(str, str, str)
     telegram_status_changed = pyqtSignal(str, str)
     windows_notification_received = pyqtSignal(dict)
+    windows_status_changed = pyqtSignal(str)
 
     def __init__(self):
         super().__init__()
@@ -895,7 +902,8 @@ class MainWindow(QMainWindow):
         )
         self.worker.status_changed.connect(
             lambda text: self._automation_handle("wled_lost", {"text": text})
-            if "перестал" in str(text).lower() else None
+            if any(marker in str(text).lower() for marker in
+                   ("перестал", "не отвечает", "связь потеряна")) else None
         )
         self.worker.beat_update.connect(self.on_beat_update)
         self.worker.start()
@@ -924,6 +932,9 @@ class MainWindow(QMainWindow):
         self._scene_sliders = {}
 
         self._build_ui()
+        self.windows_status_changed.connect(
+            self.integrations_widget.set_windows_status
+        )
         QTimer.singleShot(0, lambda: i18n.translate_tree(self))
         QTimer.singleShot(0, self._restore_last_scene)
         self._build_tray_icon()
@@ -1119,6 +1130,10 @@ class MainWindow(QMainWindow):
         process = game.process.lower()
 
         def chosen(mode):
+            if not process_alive(game.pid):
+                self._game_panel = None
+                self._pending_game = None
+                return
             self._on_game_mode_chosen(process, mode, game)
 
         panel.selected.connect(chosen)
@@ -1128,6 +1143,7 @@ class MainWindow(QMainWindow):
 
     def _on_game_mode_chosen(self, process, mode, game=None):
         self._pending_game = None
+        self._game_panel = None
         cfg = self.config.setdefault("game_mode", {})
         profiles = cfg.setdefault("profiles", {})
         profiles[process] = normalize_profile({"mode": mode})
@@ -1284,7 +1300,7 @@ class MainWindow(QMainWindow):
 
         if reason and self._capture_running and not self._auto_paused:
             self._auto_paused = True
-            self._on_stop_capture_clicked()
+            self.worker.stop_capture()
             self.status_label.setText(f"Пауза: {reason}")
             log.info("Автопауза: %s", reason)
         elif not reason and self._auto_paused:
@@ -1551,6 +1567,9 @@ class MainWindow(QMainWindow):
 
         tabs.currentChanged.connect(self._on_tab_changed)
         self._preview_tab_index = preview_tab_index
+        self._page_help_titles = [
+            tabs.tabText(i) for i in range(tabs.count())
+        ]
         self._populate_sidebar()
         # по умолчанию открыта «Главная», а не подключение
         self._navigate_page(0)
@@ -2184,8 +2203,11 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "help_title"):
             return
         title = self.tabs.tabText(index) if 0 <= index < self.tabs.count() else ""
+        key = (self._page_help_titles[index]
+               if 0 <= index < len(getattr(self, "_page_help_titles", []))
+               else title)
         help_title, help_text = PAGE_HELP.get(
-            title, (title, "Выбери раздел в меню слева.")
+            key, (title, "Выбери раздел в меню слева.")
         )
         self.help_title.setText(help_title)
         self.help_text.setText(help_text)
@@ -3066,10 +3088,16 @@ class MainWindow(QMainWindow):
         if not client_id:
             self.integrations_widget.set_spotify_status("Укажи Client ID")
             return
+        auth_thread = getattr(self, "_spotify_auth_thread", None)
+        if auth_thread is not None and auth_thread.is_alive():
+            self.integrations_widget.set_spotify_status("Подключение уже идёт…")
+            return
         cfg = self.config.setdefault("integrations", {}).setdefault("spotify", {})
         cfg["client_id"] = client_id
         cfg["enabled"] = True
         self._queue_save()
+        if self.spotify_client is not None:
+            self.spotify_client.stop()
         client = self._make_spotify_client(cfg)
         self.spotify_client = client
         self.integrations_widget.set_spotify_status("Открываю браузер для Spotify…")
@@ -3084,9 +3112,11 @@ class MainWindow(QMainWindow):
         self._spotify_auth_thread.start()
 
     def _spotify_logout(self):
-        if self.spotify_client is not None:
-            self.spotify_client.logout()
-            self.spotify_client = None
+        client = self.spotify_client
+        self.spotify_client = None
+        if client is not None:
+            threading.Thread(target=client.logout, daemon=True,
+                             name="spotify-logout").start()
         cfg = self.config.setdefault("integrations", {}).setdefault("spotify", {})
         cfg["enabled"] = False
         self.worker.spotify_palette = None
@@ -3098,15 +3128,25 @@ class MainWindow(QMainWindow):
         if client is None:
             self.integrations_widget.set_spotify_status("Spotify не подключён")
             return
-        if key == "next":
-            client.next()
-        elif key == "previous":
-            client.previous()
-        elif key == "toggle":
-            if client.current.get("playing"):
-                client.pause()
-            else:
-                client.play()
+        worker = getattr(self, "_spotify_control_thread", None)
+        if worker is not None and worker.is_alive():
+            return
+
+        def run():
+            if key == "next":
+                client.next()
+            elif key == "previous":
+                client.previous()
+            elif key == "toggle":
+                if client.current.get("playing"):
+                    client.pause()
+                else:
+                    client.play()
+
+        self._spotify_control_thread = threading.Thread(
+            target=run, daemon=True, name="spotify-control"
+        )
+        self._spotify_control_thread.start()
 
     def _on_spotify_status(self, state, message):
         if self.integrations_widget is not None:
@@ -3266,7 +3306,7 @@ class MainWindow(QMainWindow):
                 on_notification=lambda item: self.windows_notification_received.emit(
                     dict(item or {})
                 ),
-                on_status=lambda state, message: self.integrations_widget.set_windows_status(
+                on_status=lambda state, message: self.windows_status_changed.emit(
                     "Подключено" if state == "connected" else f"{state}: {message}"
                 ),
             )
@@ -3281,7 +3321,7 @@ class MainWindow(QMainWindow):
                     on_notification=lambda item: self.windows_notification_received.emit(
                         dict(item or {})
                     ),
-                    on_status=lambda state, message: self.integrations_widget.set_windows_status(
+                    on_status=lambda state, message: self.windows_status_changed.emit(
                         "Telegram Desktop: слежу за заголовком"
                         if state == "connected" else f"{state}: {message}"
                     ),
@@ -4169,7 +4209,13 @@ class MainWindow(QMainWindow):
         layout.addWidget(extra_box)
         self._refresh_extra_wleds_list()
         layout.addStretch()
-        self._on_strip_params_changed()
+        # При открытии вкладки только обновляем подписи; не перезаписываем
+        # сохранённые метры/плотность/число диодов значениями по умолчанию.
+        self._strip_params_initializing = True
+        try:
+            self._on_strip_params_changed()
+        finally:
+            self._strip_params_initializing = False
         return w
 
     def _extra_wleds(self):
@@ -4272,6 +4318,7 @@ class MainWindow(QMainWindow):
             )
             return
         self._pattern_window = TestPatternWindow(data, self)
+        self._pattern_window.closed.connect(self.worker.cancel_test_sweep)
         screen = QApplication.primaryScreen()
         if screen is not None:
             self._pattern_window.setGeometry(screen.geometry())
@@ -4304,14 +4351,20 @@ class MainWindow(QMainWindow):
         meters = self.strip_meters_spin.value()
         density = self._get_strip_density()
         total_leds = int(round(meters * density))  # Округляем до целого числа
-        
-        self.strip_total_leds_label.setText(str(total_leds))
-        self._set_top("strip_meters", meters)
-        self._set_top("strip_density", density)
-        self._set_top("wled_led_count", total_leds)
+        initializing = bool(getattr(self, "_strip_params_initializing", False))
+
+        self.strip_total_leds_label.setText(
+            str(int(self.config.get("wled_led_count", total_leds)))
+            if initializing else str(total_leds)
+        )
+        if not initializing:
+            self._set_top("strip_meters", meters)
+            self._set_top("strip_density", density)
+            self._set_top("wled_led_count", total_leds)
 
         diagonal_inches = self.strip_diagonal_spin.value()
-        self._set_top("monitor_diagonal_inches", diagonal_inches)
+        if not initializing:
+            self._set_top("monitor_diagonal_inches", diagonal_inches)
 
         # Точный расчёт реального периметра монитора по диагонали и пропорциям
         # (aspect_ratio уже посчитан из screen_width/screen_height, обычно 16:9)
@@ -5050,7 +5103,9 @@ class MainWindow(QMainWindow):
         from PyQt5.QtWidgets import QFileDialog
         filepath, _ = QFileDialog.getSaveFileName(self, "Сохранить конфигурацию", "", "JSON (*.json)")
         if filepath:
+            self.config["mapping_file"] = filepath
             self.worker.save_strip_mapping(filepath)
+            self._queue_save()
 
     def _load_startup_mapping(self):
         """Автозагрузка маппинга из config['mapping_file'] (например, 1.json)."""
@@ -5839,9 +5894,10 @@ class MainWindow(QMainWindow):
                 command += list(sys.argv[1:])
             quoted = " ".join(f'"{part}"' for part in command)
             batch = os.path.join(tempfile.gettempdir(), "ledambilight-restart.bat")
-            with open(batch, "w", encoding="mbcs", errors="replace") as handle:
+            with open(batch, "w", encoding="utf-8", errors="replace") as handle:
                 handle.write(
                     "@echo off\r\n"
+                    "chcp 65001 >nul\r\n"
                     "ping 127.0.0.1 -n 9 >nul\r\n"
                     f"start \"\" {quoted}\r\n"
                     "del \"%~f0\"\r\n"
@@ -7003,9 +7059,11 @@ class MainWindow(QMainWindow):
         # Состояние обновится по сигналу capture_state_changed, когда захват
         # реально стартует (раньше галочка ставилась оптимистично, и при сбое
         # dxcam интерфейс врал, что всё работает)
+        self._auto_paused = False
         self.worker.start_capture()
 
     def _on_stop_capture_clicked(self):
+        self._auto_paused = False
         self.worker.stop_capture()
 
     def _on_tray_toggle_capture(self):
@@ -7039,6 +7097,28 @@ class MainWindow(QMainWindow):
             )
             return
 
+        # Если игра ещё идёт, вернуть настройки «до игры» и не сохранять
+        # игровые audio/brightness как постоянные.
+        if self.__dict__.get("_game_session") is not None:
+            try:
+                self._end_game_session()
+            except Exception:
+                log.exception("Не удалось восстановить настройки после игры при выходе")
+        self._save_timer.stop()
+        try:
+            self._save_and_push_config()
+        except Exception:
+            log.debug("Не удалось сохранить конфиг при выходе", exc_info=True)
+        if self.spotify_client is not None:
+            try:
+                self.spotify_client.stop()
+            except Exception:
+                pass
+        if self.telegram_bot is not None:
+            try:
+                self.telegram_bot.stop()
+            except Exception:
+                pass
         self.worker.stop_worker()
         if self.hotkey_filter is not None:
             try:

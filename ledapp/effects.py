@@ -35,21 +35,34 @@ EFFECT_LABELS = {
 def _color(value, fallback=(255, 255, 255)):
     try:
         return np.array([max(0, min(255, int(v))) for v in value[:3]], dtype=np.float32)
-    except (TypeError, ValueError, IndexError):
+    except (TypeError, ValueError, IndexError, OverflowError):
         return np.array(fallback, dtype=np.float32)
 
 
 def _palette(params, fallback=((30, 80, 255), (255, 40, 180))):
     raw = params.get("colors") if isinstance(params, dict) else None
+    if isinstance(raw, np.ndarray):
+        raw = raw.tolist()
+    # Плоский [r,g,b] — это один цвет, а не три числа-элемента.
+    if isinstance(raw, (list, tuple)) and len(raw) == 3 and all(
+            isinstance(item, (int, float)) and not isinstance(item, bool)
+            for item in raw):
+        raw = [raw]
     if not isinstance(raw, (list, tuple)) or not raw:
         raw = fallback
-    return np.array([_color(item) for item in raw], dtype=np.float32)
+    try:
+        return np.array([_color(item) for item in raw], dtype=np.float32)
+    except Exception:
+        return np.array([_color(item) for item in fallback], dtype=np.float32)
 
 
 def _n(value, default, low=0.0, high=10.0):
     try:
-        return max(low, min(high, float(value)))
-    except (TypeError, ValueError):
+        number = float(value)
+        if not np.isfinite(number):
+            return default
+        return max(low, min(high, number))
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -166,14 +179,20 @@ def audio_bars(n, t, params, audio, palette, screen=None):
     mirror = bool(params.get("mirror", False))
     height = _n(params.get("height", 1.0), 1.0, 0.1, 2.0)
     colors = _palette(params)
-    count = max(1, n // 2 if mirror else n)
+    count = max(1, (n + 1) // 2 if mirror else n)
     bins = np.minimum(spectrum.size - 1,
                       (np.arange(count) * spectrum.size // count)).astype(np.int32)
     values = np.clip(spectrum[bins] * height, 0.0, 1.0)
     base = _gradient(count, colors)
     bars = base * values[:, None]
     if mirror:
-        return np.concatenate([bars[::-1], bars], axis=0)[:n]
+        mirrored = np.concatenate([bars[::-1], bars], axis=0)
+        if mirrored.shape[0] < n:
+            mirrored = np.concatenate(
+                [mirrored, np.repeat(mirrored[-1:], n - mirrored.shape[0], axis=0)],
+                axis=0,
+            )
+        return mirrored[:n]
     return bars[:n]
 
 
@@ -258,11 +277,14 @@ EFFECTS = {
 
 
 def render_effect(name, n, t, params=None, audio=None, palette=None, screen_pixels=None):
-    func = EFFECTS.get(name) or EFFECTS["solid"]
+    func = EFFECTS.get(name)
+    if func is None:
+        # Неизвестный/устаревший эффект не должен заливать ленту белым.
+        return np.zeros((int(n), 3), dtype=np.float32)
     params = params if isinstance(params, dict) else {}
-    if palette is None:
-        palette = _palette(params)
     try:
+        if palette is None:
+            palette = _palette(params)
         out = func(int(n), float(t), params, audio, palette, screen_pixels)
         out = np.asarray(out, dtype=np.float32)
         if out.shape != (n, 3):
