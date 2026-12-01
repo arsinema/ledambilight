@@ -148,7 +148,7 @@ class ScreenCapture:
         # windows-capture 1.5 отдаёт BGRA (4 канала), а не RGB.
         self.frame_bgra = True
         try:
-            capture = WindowsCapture(cursor_capture=False, draw_border=None,
+            capture = WindowsCapture(cursor_capture=False, draw_border=False,
                                      monitor_index=1)
             lock = self._wgc_lock
 
