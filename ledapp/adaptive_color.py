@@ -73,15 +73,36 @@ class AdaptiveSampler:
             self.weights[i, : y1 - y0, : x1 - x0] = w.astype(np.float32)
 
     def _fill(self, frame, clip_rect=None, bgra=False):
+        frame_h, frame_w = int(frame.shape[0]), int(frame.shape[1])
+        weights = self.weights
         for i, (y0, y1, x0, x1) in enumerate(self.boxes):
-            patch = frame[y0:y1, x0:x1]
+            # Боксы построены под разрешение экрана и могут выходить за кадр
+            # (смена разрешения/области захвата). Раньше присваивание падало
+            # ValueError и адаптивный сэмплер отключался навсегда.
+            y1c = max(y0, min(y1, frame_h))
+            x1c = max(x0, min(x1, frame_w))
+            if y1c <= y0 or x1c <= x0:
+                if weights is self.weights:
+                    weights = self.weights.copy()
+                weights[i, :, :] = 0.0
+                continue
+            patch = frame[y0:y1c, x0:x1c]
             if bgra:
                 patch = patch[..., 2::-1]
-            self.patches[i, : y1 - y0, : x1 - x0] = patch
+            self.patches[i, : y1c - y0, : x1c - x0] = patch
+            if y1c < y1 or x1c < x1:
+                # Обрезанная часть бокса лежит вне кадра: её вес обнуляем,
+                # иначе в среднее попадут пиксели из прошлого кадра.
+                if weights is self.weights:
+                    weights = self.weights.copy()
+                if y1c < y1:
+                    weights[i, y1c - y0:, :] = 0.0
+                if x1c < x1:
+                    weights[i, :, x1c - x0:] = 0.0
         if clip_rect is None:
-            return self.weights
+            return weights
         top, bottom, left, right = (int(v) for v in clip_rect)
-        weights = self.weights.copy()
+        weights = weights.copy()
         for i, (y0, y1, x0, x1) in enumerate(self.boxes):
             row0 = max(0, min(self.h, top - y0))
             row1 = max(0, min(self.h, bottom - y0))
@@ -113,7 +134,11 @@ class AdaptiveSampler:
         hi = np.quantile(flat_l, 1 - self.trim, axis=1)[:, None, None]
         keep = ((luma >= lo) & (luma <= hi)).astype(np.float32)
         ww = weights * keep
-        mean_lin = (lin * ww[..., None]).sum(axis=(1, 2)) / np.maximum(wsum_1, 1e-9)
+        # Делим на массу ОСТАВШИХСЯ весов, а не на полную: иначе отсечение
+        # 5% тёмных и светлых пикселей не возвращало их долю и каждый кадр
+        # затемнялся на 5-10%.
+        ww_sum = ww.sum(axis=(1, 2))[:, None]
+        mean_lin = (lin * ww[..., None]).sum(axis=(1, 2)) / np.maximum(ww_sum, 1e-9)
         mean_rgb = linear_to_srgb(mean_lin)
 
         lab = srgb_to_oklab(patches.reshape(-1, 3)).reshape(n, h, w, 3)

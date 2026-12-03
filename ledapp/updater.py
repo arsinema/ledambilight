@@ -33,8 +33,24 @@ ALLOWED_HOSTS = (
     "github.com",
     "objects.githubusercontent.com",
     "github-releases.githubusercontent.com",
+    # GitHub отдаёт релизные файлы через эти хосты (проверено на 2.0.1):
+    # без них проверка финального адреса всегда падала с «недопустимый хост».
+    "release-assets.githubusercontent.com",
+    "github-production-release-asset-2e65be.s3.amazonaws.com",
 )
 SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+def is_app_asset(name):
+    """Одиночный exe приложения (не установщик и не portable-zip)."""
+    lowered = str(name or "").lower()
+    if not lowered.endswith(".exe"):
+        return False
+    if lowered.endswith("-setup.exe") or "portable" in lowered:
+        return False
+    return lowered == APP_ASSET_NAME.lower() or (
+        lowered.startswith("ledambilight-") and lowered.endswith(".exe")
+    )
 
 
 class UpdateError(Exception):
@@ -60,9 +76,15 @@ def self_update_supported():
 
 
 def select_asset(info: UpdateInfo):
-    """Возвращает ReleaseAsset для одного exe или None."""
+    """Возвращает ReleaseAsset для одного exe или None.
+
+    В релизах exe называется LEDAmbilight-<версия>.exe (или просто
+    LEDAmbilight.exe), установщик — *-setup.exe. Раньше сравнение было
+    строго с "LEDAmbilight.exe", поэтому автообновление не находило файл
+    ни в одном релизе.
+    """
     for asset in getattr(info, "assets", ()) or ():
-        if asset.name == APP_ASSET_NAME:
+        if is_app_asset(getattr(asset, "name", "")):
             return asset
     return None
 
@@ -81,7 +103,7 @@ def can_self_update(info: UpdateInfo):
 
 
 def _validate_asset(asset):
-    if asset.name != APP_ASSET_NAME:
+    if not is_app_asset(getattr(asset, "name", "")):
         raise UpdateError(f"Неожиданное имя файла обновления: {asset.name!r}")
     if not SHA256_RE.match(asset.sha256 or ""):
         raise UpdateError("В релизе нет SHA-256 для exe — обновление отменено")
@@ -146,11 +168,21 @@ def _ps_literal(value):
 
 
 def build_update_script(exe_path, new_path, script_path, delay_seconds=8):
-    """Текст PowerShell-скрипта: подмена exe с откатом."""
+    """Текст PowerShell-скрипта: подмена exe с откатом.
+
+    Фиксированная пауза 8 с оказалась короче штатного выхода приложения
+    (join интеграций + worker.wait(5000) + terminate), и Copy-Item падал на
+    ещё живом exe. Теперь ждём реального завершения процесса, но не дольше
+    deadline.
+    """
+    deadline_seconds = max(10, int(delay_seconds) * 4)
     return (
         "$ErrorActionPreference = 'Stop'\n"
-        f"Start-Sleep -Seconds {int(delay_seconds)}\n"
         f"$exe = {_ps_literal(exe_path)}\n"
+        "$procName = [IO.Path]::GetFileNameWithoutExtension($exe)\n"
+        f"$deadline = (Get-Date).AddSeconds({deadline_seconds})\n"
+        "while ((Get-Process -Name $procName -ErrorAction SilentlyContinue) -and "
+        "((Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 400 }\n"
         f"$new = {_ps_literal(new_path)}\n"
         "$old = \"$exe.old\"\n"
         "try {\n"

@@ -167,7 +167,7 @@ CATALOG = {
     'Мин. скорость (плавные сцены)': 'Min. speed (smooth scenes)',
     'Минимальная яркость': 'Minimum brightness',
     'Минимум кадров на статике': 'Minimum frames on static',
-    'На белой вспышке 90 диодов легко упираются в возможности блока.\nПриложение мягко приглушит кадр, если оценка превысит лимит.': 'On a white flash, 90 diodes easily fit into the capabilities of the unit.\nThe app will softly mute the frame if the score exceeds the limit.',
+    'На белой вспышке 90 диодов легко упираются в возможности блока.\nПриложение мягко приглушит кадр, если оценка превысит лимит.': 'On a white flash, 90 LEDs can easily exceed what the power supply can deliver.\nThe app will gently dim the frame if the estimate exceeds the limit.',
     'На весь экран расставлено': 'Full screen',
     'На статичном рабочем столе незачем гонять 60 кадров/с:\nменьше нагрузка на процессор и на Wi-Fi платы.': 'There is no need to run 60 fps on a static desktop:\nLess load on the processor and Wi-Fi boards.',
     'На телефоне/ПК подключись к Wi-Fi «WLED-XXXX» (без пароля)': 'On your phone/PC, connect to Wi-Fi “WLED-XXXX” (without password)',

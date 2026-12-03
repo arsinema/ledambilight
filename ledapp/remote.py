@@ -168,9 +168,12 @@ class _Handler(BaseHTTPRequestHandler):
 
     def log_request(self, code="-", size="-"):
         """Пишем только первые запросы - по ним видно, дошёл ли телефон."""
-        counter = self.app.note_request(self.client_address[0], self.path, code)
+        # В журнал попадает только путь: в query лежит токен доступа (?t=...),
+        # который уходил бы в app.log и в ZIP для поддержки.
+        safe_path = urlparse(self.path).path or "/"
+        counter = self.app.note_request(self.client_address[0], safe_path, code)
         if counter is not None and counter <= 30:
-            log.info("Пульт: %s %s -> %s", self.client_address[0], self.path, code)
+            log.info("Пульт: %s %s -> %s", self.client_address[0], safe_path, code)
 
     def _send(self, code, body, content_type="application/json"):
         data = body.encode("utf-8") if isinstance(body, str) else body

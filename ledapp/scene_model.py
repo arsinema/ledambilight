@@ -19,7 +19,10 @@ MASK_MODES = ("all", "range", "indices", "invert_range")
 
 
 def _clean_id(value):
-    text = re.sub(r"[^a-zA-Z0-9_-]+", "-", str(value or "").strip())
+    # \w (unicode) сохраняет кириллицу: раньше «Моя сцена» вычищалась до
+    # пустой строки и каждый вызов from_dict выдавал НОВЫЙ uuid — активная
+    # композиция переставала совпадать с сохранённой в конфиге.
+    text = re.sub(r"[^\w-]+", "-", str(value or "").strip())
     return text.strip("-")[:48] or uuid.uuid4().hex[:12]
 
 
@@ -52,7 +55,7 @@ class Layer:
             self.mask["mode"] = "all"
         try:
             self.z = int(self.z)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             self.z = 0
         if not self.effect:
             self.effect = {
@@ -105,16 +108,25 @@ class Composition:
         self.name = str(self.name or "Композиция")[:80]
         try:
             self.transition_ms = max(0, min(5000, int(self.transition_ms)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             self.transition_ms = 300
         self.hotkey = str(self.hotkey or "")[:32]
         clean = []
+        seen_ids = set()
         for index, layer in enumerate(self.layers or []):
             if isinstance(layer, Layer):
                 item = layer.normalized()
             else:
                 item = Layer.from_dict(layer)
             item.z = index if item.z < 0 else item.z
+            # Уникальность id внутри композиции: редактор ищет слой по id и
+            # правил бы первый попавшийся, если в конфиге остались дубли.
+            base_id = item.id
+            suffix = 1
+            while item.id in seen_ids:
+                item.id = f"{base_id}-{index + 1}-{suffix}"
+                suffix += 1
+            seen_ids.add(item.id)
             # Звуковой слой — это добавка к базе, а не замена: в тишине
             # audio_bars возвращает чёрный и при normal полностью гасил Spotify.
             if item.type == "audio" and item.blend == "normal":
@@ -222,10 +234,16 @@ def default_compositions():
 def normalize_compositions(items):
     result = []
     seen = set()
-    for raw in items or []:
+    for index, raw in enumerate(items or []):
         comp = Composition.from_dict(raw)
-        if comp.id in seen:
-            comp.id = f"{comp.id}-{uuid.uuid4().hex[:4]}"
+        # Суффикс детерминированный: uuid на каждом вызове делал id разным от
+        # кадра к кадру, и section["active"] переставал совпадать с композицией
+        # (лента рисовала первую вместо выбранной).
+        base_id = comp.id
+        suffix = 1
+        while comp.id in seen:
+            comp.id = f"{base_id}-{index + 1}-{suffix}"
+            suffix += 1
         seen.add(comp.id)
         result.append(comp)
     return result

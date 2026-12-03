@@ -8,10 +8,13 @@ WLED/захвате — это позволяет тестировать их б
 from __future__ import annotations
 
 import colorsys
+import logging
 
 import numpy as np
 
 from .audio_engine import SPECTRUM_BANDS
+
+log = logging.getLogger(__name__)
 
 EFFECT_LABELS = {
     "solid": "Однотонный",
@@ -73,7 +76,10 @@ def _gradient(n, colors, offset=0.0):
     colors = colors[:, :3]
     if len(colors) == 1:
         return np.repeat(colors[:1], n, axis=0)
-    positions = np.linspace(0.0, 1.0, n, dtype=np.float32) + offset
+    # Сэмплируем по центрам отрезков: linspace(0..1) давал ровно 1.0 на
+    # последнем диоде, np.mod превращал его в 0.0, и последний диод получал
+    # ПЕРВЫЙ цвет градиента (в audio_bars верхний столбик был чужого цвета).
+    positions = (np.arange(n, dtype=np.float32) + 0.5) / max(1, n) + offset
     positions = np.mod(positions, 1.0)
     scaled = positions * (len(colors) - 1)
     index = np.floor(scaled).astype(np.int32)
@@ -186,7 +192,11 @@ def audio_bars(n, t, params, audio, palette, screen=None):
     base = _gradient(count, colors)
     bars = base * values[:, None]
     if mirror:
-        mirrored = np.concatenate([bars[::-1], bars], axis=0)
+        if n % 2 == 0:
+            mirrored = np.concatenate([bars[::-1], bars], axis=0)
+        else:
+            # Нечётное n: центр не дублируем, иначе правое крыло короче левого
+            mirrored = np.concatenate([bars[::-1], bars[1:]], axis=0)
         if mirrored.shape[0] < n:
             mirrored = np.concatenate(
                 [mirrored, np.repeat(mirrored[-1:], n - mirrored.shape[0], axis=0)],
@@ -223,7 +233,9 @@ def sparkle(n, t, params, audio, palette, screen=None):
     speed = _n(params.get("speed", 0.5), 0.5, 0.01, 5.0)
     color = _color(params.get("color", (255, 255, 255)))
     out = np.zeros((n, 3), dtype=np.float32)
-    count = max(1, int(n * density))
+    count = int(n * density)
+    if count <= 0:
+        return out
     for k in range(count):
         seed = (k * 2654435761) % 4294967296
         pos = ((seed / 4294967296.0) + t * speed * (0.5 + (k % 5) * 0.18)) % 1.0
@@ -291,4 +303,7 @@ def render_effect(name, n, t, params=None, audio=None, palette=None, screen_pixe
             out = np.zeros((n, 3), dtype=np.float32)
         return np.clip(out, 0.0, 255.0)
     except Exception:
+        # Без записи в журнал сломанный эффект выглядел как «просто чёрная
+        # лента», и причину нельзя было найти даже по app.log.
+        log.exception("Эффект %r упал, кадр погашен", name)
         return np.zeros((n, 3), dtype=np.float32)

@@ -434,8 +434,8 @@ def test_capture_color():
 
 def test_updates():
     print("\n[12] Проверка обновлений: сравнение версий")
-    check("v1.2.0 разбирается в (1, 2, 0, 0)",
-          version_tuple("v1.2.0") == (1, 2, 0, 0), str(version_tuple("v1.2.0")))
+    check("v1.2.0 разбирается в (1, 2, 0, 0, 1, '')",
+          version_tuple("v1.2.0") == (1, 2, 0, 0, 1, ""), str(version_tuple("v1.2.0")))
     check("1.0.10 новее 1.0.9", is_newer("1.0.10", "1.0.9"))
     check("1.0.1 не новее 1.0.1", not is_newer("1.0.1", "1.0.1"))
     check("1.2.0-beta новее 1.1.9", is_newer("1.2.0-beta", "1.1.9"))

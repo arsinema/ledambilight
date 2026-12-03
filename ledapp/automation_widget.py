@@ -211,6 +211,12 @@ class AutomationWidget(QWidget):
     def _refresh_all(self):
         self._loading = True
         try:
+            # Правила перечитываем из конфига: после импорта пресета/настроек
+            # список в памяти оставался старым, и первая же правка записывала
+            # обратно устаревший набор.
+            stored = self._section().get("rules")
+            if isinstance(stored, list):
+                self._rules = normalize_rules(stored)
             self.enabled_cb.setChecked(bool(self._section().get("enabled", False)))
             self._refresh_combo()
             self.rule_combo.setCurrentIndex(0 if self._rules else -1)
@@ -284,20 +290,23 @@ class AutomationWidget(QWidget):
         is_time = ttype == "time"
         is_audio = ttype == "audio"
         is_game = ttype == "game"
-        self.trigger_value.setVisible(ttype in ("process", "window_title", "spotify",
-                                                "telegram", "notification"))
-        self.trigger_from.setVisible(is_time)
-        self.trigger_to.setVisible(is_time)
-        self.audio_metric.setVisible(is_audio)
-        self.audio_op.setVisible(is_audio)
-        self.audio_value.setVisible(is_audio)
-        self.game_event.setVisible(is_game)
-        for field in (self.trigger_value, self.trigger_from, self.trigger_to,
-                      self.audio_metric, self.audio_op, self.audio_value,
-                      self.game_event):
+        visible = {
+            self.trigger_value: ttype in ("process", "window_title", "spotify",
+                                          "telegram", "notification"),
+            self.trigger_from: is_time,
+            self.trigger_to: is_time,
+            self.audio_metric: is_audio,
+            self.audio_op: is_audio,
+            self.audio_value: is_audio,
+            self.game_event: is_game,
+        }
+        for field, shown in visible.items():
+            field.setVisible(shown)
             label = self.trigger_form.labelForField(field)
             if label is not None:
-                label.setVisible(field.isVisible())
+                # Раньше передавалось field.isVisible(), а при первом открытии
+                # вкладки виджет ещё не показан — все подписи скрывались.
+                label.setVisible(shown)
 
     def _refresh_actions(self):
         rule = self._current()
@@ -319,26 +328,33 @@ class AutomationWidget(QWidget):
 
     def _refresh_action_form(self):
         action = self._selected_action()
-        if action is None:
-            self.action_target.setEnabled(False)
-            self.action_text.setEnabled(False)
-            self.brightness_delta.setEnabled(False)
-            return
-        self.action_target.setEnabled(True)
-        self.action_text.setEnabled(True)
-        self.brightness_delta.setEnabled(True)
-        atype = action.get("type", "notification")
-        self.action_type.blockSignals(True)
-        self.action_type.setCurrentIndex(max(0, self.action_type.findData(atype)))
-        self.action_type.blockSignals(False)
-        self.action_target.setText(str(
-            action.get("composition") or action.get("scene") or ""
-        ))
-        self.action_text.setText(str(action.get("text", "")))
+        previous = self._loading
+        self._loading = True
         try:
-            self.brightness_delta.setValue(int(action.get("delta", 0)))
-        except (TypeError, ValueError):
-            self.brightness_delta.setValue(0)
+            if action is None:
+                self.action_target.setEnabled(False)
+                self.action_text.setEnabled(False)
+                self.brightness_delta.setEnabled(False)
+                return
+            self.action_target.setEnabled(True)
+            self.action_text.setEnabled(True)
+            self.brightness_delta.setEnabled(True)
+            atype = action.get("type", "notification")
+            self.action_type.blockSignals(True)
+            self.action_type.setCurrentIndex(max(0, self.action_type.findData(atype)))
+            self.action_type.blockSignals(False)
+            self.action_target.setText(str(
+                action.get("composition") or action.get("scene") or ""
+            ))
+            self.action_text.setText(str(action.get("text", "")))
+            try:
+                self.brightness_delta.setValue(int(action.get("delta", 0)))
+            except (TypeError, ValueError):
+                self.brightness_delta.setValue(0)
+        finally:
+            # Без этого простая смена выбранного действия (setValue) уходила
+            # в _changed(): запись конфига и reload движка на пустом месте.
+            self._loading = previous
 
     # ------------------------------------------------------------------
 
@@ -454,11 +470,18 @@ class AutomationWidget(QWidget):
                 self.condition_value.setEnabled(False)
                 return
             condition = rule.conditions[row]
-            self.condition_type.setCurrentIndex(max(
-                0, self.condition_type.findData(condition.get("type", ""))
-            ))
+            ctype = condition.get("type", "")
+            index = self.condition_type.findData(ctype)
+            if index < 0 and ctype:
+                # Тип из config.json, которого нет в списке UI (например time):
+                # добавляем пункт, иначе combo показывал «Без условия» и первое
+                # же редактирование молча удаляло условие.
+                self.condition_type.addItem(str(ctype), ctype)
+                index = self.condition_type.findData(ctype)
+            if index >= 0:
+                self.condition_type.setCurrentIndex(index)
             self.condition_value.setText(str(condition.get("value", "")))
-            self.condition_value.setEnabled(bool(condition.get("type")))
+            self.condition_value.setEnabled(bool(ctype))
         finally:
             self._loading = previous
 

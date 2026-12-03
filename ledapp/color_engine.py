@@ -77,9 +77,14 @@ def compute_dominant_color(img, sample_stride=8, quant=32):
     best //= bucket_range
     r = best
 
-    r = r * quant + quant // 2
-    g = g * quant + quant // 2
-    b = b * quant + quant // 2
+    if r == 0 and g == 0 and b == 0:
+        # Полностью тёмная область: центр нулевого бакета (quant/2 > 8)
+        # проходил порог improve_color и давал серую засветку на чёрном экране.
+        return (0.0, 0.0, 0.0)
+    # Центр бакета может выйти за 255 (9*28+14=266) — обрезаем.
+    r = min(255, r * quant + quant // 2)
+    g = min(255, g * quant + quant // 2)
+    b = min(255, b * quant + quant // 2)
     return (float(r), float(g), float(b))
 
 
@@ -267,6 +272,37 @@ def estimate_current_ma(colors, config):
     return float(arr.sum()) / (255.0 * 3.0) * config.get("power", {}).get("led_ma", 55)
 
 
+def apply_levels_array(colors, config):
+    """Яркость (мин/авто/множитель) + калибровка + гамма, без HSV-коррекции.
+
+    Нужна эффектам и аудио-режимам: цвет там уже сформирован, но ползунок
+    яркости и гамма должны работать так же, как на экранном пути.
+    """
+    arr = np.asarray(colors, dtype=np.float32).reshape(-1, 3)
+    if arr.size == 0:
+        return []
+
+    brightness_cfg = config.get("brightness", {})
+    gain = 1.0
+    min_brightness = brightness_cfg.get("min_brightness", 0)
+    if min_brightness > 0:
+        current_max = float(arr.max())
+        if 0 < current_max < min_brightness:
+            gain *= min_brightness / current_max
+    if brightness_cfg.get("auto_brightness", False):
+        target = brightness_cfg.get("target_brightness", 180)
+        current_avg = float(arr.mean())
+        if current_avg > 1:
+            gain *= max(0.3, min(2.0, target / current_avg))
+    gain *= brightness_cfg.get("max_scale", 1.0)
+    if gain != 1.0:
+        arr = np.clip(arr * gain, 0.0, 255.0)
+
+    arr = apply_calibration_array(arr, config.get("calibration", {}))
+    result = [(int(round(r)), int(round(g)), int(round(b))) for r, g, b in arr]
+    return apply_gamma(result, config.get("filters", {}).get("gamma", 1.0))
+
+
 def process_pixel_frame(colors, config, apply_power=True):
     """Полный пайплайн цвета для массива пикселей ленты (шаги 2, 5, 6 из
     docstring модуля): HSV-коррекция -> яркость -> калибровка -> гамма.
@@ -326,6 +362,10 @@ class ColorEngine:
         """Сбрасывает состояние сглаживания — вызывать при смене профиля."""
         self.prev_smoothed = None
         self._flicker_buffer.clear()
+        # Порог изменения тоже сбрасываем: после blackout/перезапуска захвата
+        # первый кадр почти совпадал с предыдущим отправленным, should_send
+        # оставался False, и в режиме BLE лента не зажигалась до смены картинки.
+        self.prev_sent = None
 
     def process(self, raw_color):
         """

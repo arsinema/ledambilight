@@ -50,7 +50,12 @@ BLEND_LABELS = {
     "multiply": "Умножение",
     "overlay": "Перекрытие",
 }
-MASK_LABELS = {"all": "Вся лента", "range": "Диапазон", "indices": "Список"}
+MASK_LABELS = {
+    "all": "Вся лента",
+    "range": "Диапазон",
+    "invert_range": "Всё, кроме диапазона",
+    "indices": "Список",
+}
 
 
 def _default_layer(layer_type):
@@ -64,7 +69,7 @@ def _default_layer(layer_type):
     elif layer_type in ("effect", "gradient"):
         params["colors"] = [[20, 40, 120], [180, 40, 140], [30, 200, 180]]
     return Layer(
-        id=f"{layer_type}-{id(params)}", type=layer_type, effect=effect,
+        id=f"{layer_type}-{uuid.uuid4().hex[:8]}", type=layer_type, effect=effect,
         params=params,
     )
 
@@ -266,6 +271,12 @@ class ComposerWidget(QWidget):
         self._loading = True
         try:
             section = self._section()
+            # Композиции перечитываем из конфига: после импорта пресета/
+            # настроек список в памяти оставался старым, и редактор показывал
+            # прежние сцены.
+            stored = section.get("compositions")
+            if isinstance(stored, list) and stored:
+                self._comps = normalize_compositions(stored)
             self.enabled_cb.setChecked(bool(section.get("enabled", False)))
             self.comp_combo.clear()
             active = section.get("active", "")
@@ -322,11 +333,21 @@ class ComposerWidget(QWidget):
             self.blend_combo.setCurrentIndex(max(0, index))
             self.opacity_spin.setValue(float(layer.opacity))
             mode = layer.mask.get("mode", "all")
-            self.mask_combo.setCurrentIndex(max(0, self.mask_combo.findData(mode)))
-            self.mask_start.setEnabled(mode == "range")
-            self.mask_end.setEnabled(mode == "range")
-            self.mask_start.setValue(int(layer.mask.get("start", 0)))
-            self.mask_end.setValue(int(layer.mask.get("end", 999)))
+            mask_index = self.mask_combo.findData(mode)
+            if mask_index >= 0:
+                self.mask_combo.setCurrentIndex(mask_index)
+            self.mask_start.setEnabled(mode in ("range", "invert_range"))
+            self.mask_end.setEnabled(mode in ("range", "invert_range"))
+            # mask.start/end приходят из config.json и могут быть null/строкой:
+            # int() без защиты ронял слот PyQt5 (qFatal) или построение вкладки.
+            try:
+                self.mask_start.setValue(int(layer.mask.get("start", 0)))
+            except (TypeError, ValueError):
+                self.mask_start.setValue(0)
+            try:
+                self.mask_end.setValue(int(layer.mask.get("end", 999)))
+            except (TypeError, ValueError):
+                self.mask_end.setValue(999)
             self.mask_indices.setEnabled(mode == "indices")
             self.mask_indices.setText(", ".join(
                 str(item) for item in (layer.mask.get("indices") or [])
@@ -431,7 +452,10 @@ class ComposerWidget(QWidget):
         layer.z = len(comp.layers)
         comp.layers.append(layer)
         self._refresh_layers(comp)
-        self.layers_list.setCurrentRow(len(comp.layers) - 1)
+        # Выбираем именно новый слой: список отсортирован по z, а z готовых
+        # композиций разрежены (например 0,1,10), поэтому len-1 — чужой слой.
+        ordered = sorted(comp.layers, key=lambda item: item.z)
+        self.layers_list.setCurrentRow(ordered.index(layer))
         self._changed()
 
     def _remove_layer(self):
@@ -516,7 +540,9 @@ class ComposerWidget(QWidget):
             return
         mode = self.mask_combo.currentData() or "all"
         layer.mask = {"mode": mode}
-        if mode == "range":
+        if mode in ("range", "invert_range"):
+            # Для «всё, кроме диапазона» start/end тоже обязательны: без них
+            # движок брал 0..n и гасил всю ленту (слой становился невидимым).
             layer.mask["start"] = int(self.mask_start.value())
             layer.mask["end"] = int(self.mask_end.value())
         elif mode == "indices":
@@ -537,8 +563,8 @@ class ComposerWidget(QWidget):
             layer.mask["indices"] = sorted(set(
                 max(0, min(999, value)) for value in indices
             ))
-        self.mask_start.setEnabled(mode == "range")
-        self.mask_end.setEnabled(mode == "range")
+        self.mask_start.setEnabled(mode in ("range", "invert_range"))
+        self.mask_end.setEnabled(mode in ("range", "invert_range"))
         self.mask_indices.setEnabled(mode == "indices")
         self._changed()
 

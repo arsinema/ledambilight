@@ -38,7 +38,9 @@ class IntegrationsWidget(QWidget):
 
         spotify = QGroupBox("Spotify Premium")
         sf = QFormLayout(spotify)
-        self.spotify_client_id = QLineEdit(self._spotify().get("client_id", ""))
+        self.spotify_client_id = QLineEdit(
+            str(self._spotify().get("client_id", "") or "")
+        )
         self.spotify_client_id.setPlaceholderText("Client ID из developer.spotify.com")
         self.spotify_client_id.editingFinished.connect(self._on_spotify_id)
         sf.addRow("Client ID", self.spotify_client_id)

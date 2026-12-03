@@ -41,6 +41,7 @@ from .capture import (
 from .color_engine import (
     ColorEngine,
     apply_calibration,
+    apply_levels_array,
     apply_neighbor_blend,
     estimate_current_ma,
     limit_power,
@@ -157,6 +158,9 @@ class LedWorker(QThread):
         # -- Ambient standby ("дыхание" в простое) --
         self.now_playing = NowPlayingMonitor()
         self.weather = WeatherMonitor(config.get("standby", {}).get("weather_city", ""))
+        self._weather_city = str(
+            config.get("standby", {}).get("weather_city", "") or ""
+        ).strip()
         self._standby_phase = 0.0
         self._last_now_playing_text = ""
         self._smoothed_pixels = None
@@ -1425,6 +1429,15 @@ class LedWorker(QThread):
         finally:
             target.min_send_interval = old_interval
 
+    def _apply_levels(self, r, g, b):
+        """Яркость/калибровка/гамма для одиночного цвета (лампа, standby, рассвет).
+
+        Эти режимы раньше шли в обход пайплайна: ползунок яркости и калибровка
+        на них не действовали, хотя на экранный цвет действуют.
+        """
+        levels = apply_levels_array([(r, g, b)], self.config)
+        return levels[0] if levels else (0, 0, 0)
+
     async def _wake_tick(self):
         """Рассвет-будильник: от тёплого оранжевого к мягкому белому."""
         if self._wake_ramp <= 0.01:
@@ -1437,6 +1450,7 @@ class LedWorker(QThread):
         white = (255, 240, 215)
         color = tuple(int(warm[i] + (white[i] - warm[i]) * level) for i in range(3))
         color = tuple(int(c * (0.04 + 0.8 * level)) for c in color)
+        color = self._apply_levels(*color)
 
         self.color_updated.emit(*color)
         await self._send_to_current_strip(*color)
@@ -1450,7 +1464,7 @@ class LedWorker(QThread):
         if self._suspended or not self._is_strip_available():
             return None
 
-        r, g, b = self._lamp_color(lamp)
+        r, g, b = self._apply_levels(*self._lamp_color(lamp))
         self.color_updated.emit(r, g, b)
         await self._send_to_current_strip(r, g, b)
         return 0.25
@@ -1488,8 +1502,13 @@ class LedWorker(QThread):
             self.now_playing.stop()
 
         if source == "weather":
+            city = str(standby_cfg.get("weather_city", "") or "").strip()
+            # Город, изменённый в настройках, применяем на лету, а не только
+            # при старте монитора: иначе смена города не давала эффекта.
+            if city != self._weather_city:
+                self._weather_city = city
+                self.weather.set_city(city)
             if not self.weather.is_running:
-                self.weather.set_city(standby_cfg.get("weather_city", ""))
                 self.weather.start()
             base_color = self.weather.get_color()
         elif source == "spotify":
@@ -1511,6 +1530,7 @@ class LedWorker(QThread):
         r = int(base_color[0] * brightness)
         g = int(base_color[1] * brightness)
         b = int(base_color[2] * brightness)
+        r, g, b = self._apply_levels(r, g, b)
 
         self.color_updated.emit(r, g, b)
         await self._send_to_current_strip(r, g, b)
@@ -1554,6 +1574,11 @@ class LedWorker(QThread):
         """Отправляет один цвет на всю ленту в ТЕКУЩЕМ активном режиме."""
         if self._strip_mode == "ble":
             if self.ble.is_connected:
+                # Уведомление автоматизации/Telegram видно и на однодиодной
+                # ленте: раньше оверлей рисовался только в WLED-пути с маппингом.
+                notes = self.notifications.active()
+                if notes:
+                    r, g, b = notes[-1].color
                 count = max(1, int(self.config.get("wled_led_count", 90)))
                 limited = limit_power([(r, g, b)] * count, self.config)[0]
                 sent = await self.ble.send_color(*limited)
@@ -1599,6 +1624,11 @@ class LedWorker(QThread):
     # ------------------------------------------------------------------
 
     async def _screen_tick(self):
+        if self._suspended:
+            # blackout (Telegram /off, Ctrl+Alt+B, таймер сна): без этой
+            # проверки следующий кадр зажигал ленту через ~30 мс, и «Лента
+            # погашена» было ложью.
+            return 0.05
         frame = self._capture.get_frame()
         if frame is None:
             return 0.005
@@ -1676,7 +1706,7 @@ class LedWorker(QThread):
         hud = self.config.get("hud_mask", {})
         user_rect = hud_rect(frame_h, frame_w, hud)
         if content.get("letterbox_crop", True):
-            rect = info.content_rect(frame_h, frame_w, user_rect)
+            rect = info.content_rect(frame_w, frame_h, user_rect)
         else:
             rect = user_rect
 
@@ -1903,6 +1933,7 @@ class LedWorker(QThread):
                     audio=self.audio.get_state(),
                     palette=self.spotify_palette,
                     led_count=len(pixels),
+                    stream=("extra", id(item)),
                 )
             except Exception:
                 log.debug("Композиция для доп. монитора не собралась", exc_info=True)
@@ -1934,15 +1965,20 @@ class LedWorker(QThread):
                     values = self._extra_monitor_pixels(item)
                     if values is None:
                         continue
+                    start = offset
                 else:
                     values = list(pixels)
-                # pixels/send_pixels уже содержат offset для основной ленты.
-                # Отбрасываем его один раз и добавляем ровно один раз ниже.
-                values = list(values)[offset:offset + active]
+                    # Кадр основной ленты уже сдвинут на ЕЁ offset: отбрасываем
+                    # именно его, а не offset дополнительной ленты (иначе при
+                    # разных значениях картинка на доп. ленте съезжала).
+                    start = max(0, int(self._led_start_offset))
+                values = list(values)[start:start + active]
                 if len(values) < active:
                     values.extend([(0, 0, 0)] * (active - len(values)))
                 if offset:
                     values = [(0, 0, 0)] * offset + values
+                # Доп. лента тоже должна укладываться в лимит по току.
+                values = limit_power(list(values), self.config)
                 controller.send_frame(values)
             except Exception:
                 log.debug("Дополнительная WLED-лента %s недоступна", item.get("name"),
@@ -1978,6 +2014,10 @@ class LedWorker(QThread):
         sampling_mode = self.config.get("led_sampling_mode", "average")
         linear = self.config.get("filters", {}).get("linear_average", True)
         algorithm = self.config.get("filters", {}).get("color_algorithm", "adaptive")
+        if algorithm == "adaptive" and not linear:
+            # Адаптивный сэмплер всегда усредняет в линейном свете: если
+            # пользователь отключил linear_average, честнее классический путь.
+            algorithm = "legacy"
         if algorithm == "adaptive":
             try:
                 sampler = self._adaptive_for_frame(frame.shape[1], frame.shape[0])
@@ -2006,6 +2046,7 @@ class LedWorker(QThread):
                     audio=self.audio.get_state(),
                     palette=self.spotify_palette,
                     led_count=len(pixels),
+                    stream="main",
                 )
             except Exception:
                 log.exception("Не удалось собрать композицию, остаётся базовый цвет")
@@ -2081,6 +2122,13 @@ class LedWorker(QThread):
                                int(self._sent_packets), float(self._current_ma))
 
     async def _audio_tick(self):
+        if self._suspended:
+            return 0.05
+        # Тест-цвет, развёртка и раскладка важнее звука: раньше визуализатор
+        # перекрывал их каждые 30 мс.
+        if (time.monotonic() < self._hold_until
+                or self._sweep_active or self._mapping_mode):
+            return 0.05
         audio_cfg = self.config.get("audio", {})
         if not audio_cfg.get("enabled", False):
             return 0.05
@@ -2115,12 +2163,12 @@ class LedWorker(QThread):
 
     def _compute_tint_amounts(self, audio_cfg, state):
         """Насколько сильно подмешать тёплый (бас) и холодный (высокие) оттенок."""
-        bass_gain = audio_cfg.get("bass_gain", 1.0)
-        treble_gain = audio_cfg.get("treble_gain", 1.0)
         tint_strength = max(0.0, min(1.0, audio_cfg.get("tint_strength", 0.35)))
 
-        bass_e = max(0.0, min(1.0, state.bass * bass_gain))
-        treble_e = max(0.0, min(1.0, state.treble * treble_gain))
+        # Гейны уже применены в audio_engine (_band_energy_masked), поэтому
+        # второй раз их не умножаем — иначе бас/высокие влияли вдвойне.
+        bass_e = max(0.0, min(1.0, state.bass))
+        treble_e = max(0.0, min(1.0, state.treble))
 
         warm = bass_e * tint_strength
         cool = treble_e * tint_strength
@@ -2197,15 +2245,21 @@ class LedWorker(QThread):
         if self._strip_mode in ("wled", "wled_serial"):
             target = self.wled if self._strip_mode == "wled" else self.wled_serial
             started = time.perf_counter()
-            send_pixels = self._with_led_offset(limit_power(pixels, self.config))
+            leveled = apply_levels_array(pixels, self.config) or pixels
+            send_pixels = self._with_led_offset(limit_power(leveled, self.config))
             sent = target.send_frame(send_pixels)
             self._send_extra_pixels(send_pixels)
             self._note_frame(sent, (time.perf_counter() - started) * 1000.0)
             self._current_ma = estimate_current_ma(send_pixels, self.config)
-            self.strip_pixels_updated.emit(pixels)
+            # В GUI показываем уже обработанные цвета (яркость/калибровка/гамма),
+            # как и на кадровом пути, а не «сырой» спектр.
+            self.strip_pixels_updated.emit(leveled)
         else:
-            # BLE умеет только один цвет на всю ленту
-            avg = tuple(limit_power([avg], self.config)[0])
+            # BLE умеет только один цвет на всю ленту — яркость, калибровку
+            # и гамму применяем так же, как в WLED-ветке (limit_power сделает
+            # _send_to_current_strip для полного числа диодов).
+            leveled = apply_levels_array([avg], self.config) or [avg]
+            avg = tuple(leveled[0])
             await self._send_to_current_strip(*avg)
 
     def _compute_spectrum_pixels(self, state, audio_cfg):
@@ -2292,8 +2346,10 @@ class LedWorker(QThread):
             g = g + (255 - g) * boost
             b = b + (255 - b) * boost
 
-        calib = self.config.get("calibration", {})
-        return apply_calibration(r, g, b, calib)
+        # Яркость/калибровка/гамма — тот же путь, что и у экранного кадра:
+        # раньше в режиме визуализатора они не применялись вовсе.
+        levels = apply_levels_array([(r, g, b)], self.config)
+        return levels[0] if levels else (0, 0, 0)
 
     def _get_zone_average(self, img, mode):
         """Считает итоговый цвет по зонам режима, с блендингом доминантного цвета."""

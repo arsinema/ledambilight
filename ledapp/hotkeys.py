@@ -47,19 +47,39 @@ _KEYS = {
 }
 
 
-class HotkeyFilter(QAbstractNativeEventFilter, QObject):
-    """Ловит WM_HOTKEY и отдаёт действие сигналом."""
+class _NativeHotkeyFilter(QAbstractNativeEventFilter):
+    """Только нативный фильтр, без QObject.
+
+    PyQt5 не вызывает nativeEventFilter у класса, который наследует
+    одновременно QAbstractNativeEventFilter и QObject: WM_HOTKEY не доходил
+    до обработчика, и все глобальные клавиши молча не работали.
+    """
+
+    def __init__(self, owner):
+        super().__init__()
+        self._owner = owner
+
+    def nativeEventFilter(self, event_type, message):
+        return self._owner.handle_native_event(event_type, message)
+
+
+class HotkeyFilter(QObject):
+    """Ловит WM_HOTKEY и отдаёт действие сигналом.
+
+    Устанавливать нужно именно self.native_filter:
+        app.installNativeEventFilter(hotkeys.native_filter)
+    """
 
     triggered = pyqtSignal(str)
 
     def __init__(self, parent=None):
-        QObject.__init__(self, parent)
-        QAbstractNativeEventFilter.__init__(self)
+        super().__init__(parent)
         self._registered = False
+        self.native_filter = _NativeHotkeyFilter(self)
 
     # ------------------------------------------------------------------
 
-    def nativeEventFilter(self, event_type, message):
+    def handle_native_event(self, event_type, message):
         try:
             if bytes(event_type) == b"windows_generic_MSG":
                 msg = wintypes.MSG.from_address(int(message))

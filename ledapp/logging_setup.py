@@ -10,6 +10,7 @@ import logging
 import logging.handlers
 import os
 import sys
+import tempfile
 
 APP_DIR_NAME = "LedAmbilight"
 LOG_FILE_NAME = "app.log"
@@ -47,14 +48,31 @@ def setup_logging(level=logging.INFO, console=True):
         "%(asctime)s %(levelname)-7s %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S"
     )
 
-    try:
-        file_handler = logging.handlers.RotatingFileHandler(
-            log_file_path(), maxBytes=1_000_000, backupCount=3, encoding="utf-8"
-        )
-        file_handler.setFormatter(formatter)
-        root.addHandler(file_handler)
-    except OSError as exc:  # не падаем, если писать в файл некуда
-        print(f"Не удалось открыть лог-файл: {exc}", file=sys.stderr)
+    file_added = False
+    last_error = None
+    candidates = [
+        log_file_path(),
+        # Запасной путь: папка в %TEMP%, если %LOCALAPPDATA% недоступен.
+        os.path.join(tempfile.gettempdir(), APP_DIR_NAME, LOG_FILE_NAME),
+    ]
+    for path in candidates:
+        try:
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            file_handler = logging.handlers.RotatingFileHandler(
+                path, maxBytes=1_000_000, backupCount=3, encoding="utf-8"
+            )
+            file_handler.setFormatter(formatter)
+            root.addHandler(file_handler)
+            file_added = True
+            break
+        except OSError as exc:  # не падаем, если писать в файл некуда
+            last_error = exc
+    if not file_added:
+        # В оконной сборке sys.stderr == None, поэтому print молча терялся —
+        # пользователь оставался без логов и без единого намёка на причину.
+        message = f"Не удалось открыть лог-файл: {last_error}"
+        if sys.stderr is not None:
+            print(message, file=sys.stderr)
 
     if console and sys.stderr is not None:
         stream = logging.StreamHandler(sys.stderr)
@@ -66,4 +84,6 @@ def setup_logging(level=logging.INFO, console=True):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
     _configured = True
+    if not file_added:
+        logging.getLogger(__name__).error("%s", f"Не удалось открыть лог-файл: {last_error}")
     return log_file_path()

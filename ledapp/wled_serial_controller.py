@@ -45,7 +45,11 @@ class WLEDSerialController:
         """Открывает последовательный порт."""
         try:
             import serial
-            self.serial_conn = serial.Serial(self.port, self.baudrate, timeout=1)
+            # write_timeout обязателен: без него write() на «залипшем» USB-CDC
+            # может заблокировать поток отправки кадров навсегда.
+            self.serial_conn = serial.Serial(
+                self.port, self.baudrate, timeout=1, write_timeout=1
+            )
             time.sleep(2)  # ESP нужно время на инициализацию после открытия порта
             self.consecutive_failures = 0
             self.last_error = ""
@@ -81,7 +85,7 @@ class WLEDSerialController:
         if not self.serial_conn:
             return False
 
-        now = time.time()
+        now = time.monotonic()
         if now - self.last_send_time < self.min_send_interval:
             return False
 

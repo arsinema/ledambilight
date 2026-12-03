@@ -78,7 +78,10 @@ class TelegramBot:
         thread = self._thread
         self._thread = None
         if thread is not None:
-            thread.join(timeout=3)
+            # Не ждём долго: поток может быть в long-poll на 5 секунд, а stop()
+            # вызывается из GUI-потока — join(3) подвешивал интерфейс. Поколение
+            # уже изменилось, поэтому поток завершится сам после текущего запроса.
+            thread.join(timeout=0.2)
 
     @property
     def running(self):
@@ -87,6 +90,11 @@ class TelegramBot:
     def send(self, text, chat_id=None):
         text = str(text or "").strip()
         if not text:
+            return False
+        if not self._running:
+            # Очередь разбирает только работающий цикл: у остановленного бота
+            # сообщения копились вечно, а вызывающий считал их отправленными.
+            self.last_error = "бот не запущен"
             return False
         target = str(chat_id or self.chat_id or "").strip()
         if not target:

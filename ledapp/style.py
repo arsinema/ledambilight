@@ -453,6 +453,15 @@ LIGHT_MAP = [
     ("#2f323b", "#d9e0eb"),
     ("#243558", "#dbe7fb"),
     ("#c8cad2", "#354052"),
+    # деструктивные кнопки: без этих пар в светлой теме оставался тёмно-
+    # коричневый фон, а LIGHT_OVERRIDES красил текст в тёмно-красный (≈1.7:1)
+    ("#3a2a2a", "#fbeaea"),
+    ("#4a3232", "#f6dcdc"),
+    ("#332525", "#f3dede"),
+    ("#6b3838", "#c08585"),
+    ("#854747", "#b76a6a"),
+    ("#5a3a3a", "#d9a8a8"),
+    ("#8a4a4a", "#b76a6a"),
     ("#9a9ba3", "#5f6b7b"),
     ("#e4e4e7", "#1f2430"),
     ("#e4e6ec", "#1f2430"),
@@ -487,6 +496,8 @@ QListWidget#sidebar::item:hover { color: #1f2430; background-color: #e7edf8; }
 QTabBar::tab:selected { color: #ffffff; }
 QLabel#dashboardCardTitle { color: #6b7280; }
 QLabel#dashboardCardValue { color: #1f2430; }
+QLabel#dashboardStatus { color: #b06a10; }
+QLabel#dashboardStatus[live="true"] { color: #17703c; }
 QFrame#dashboardCard { background: #ffffff; border-color: #d9e0eb; }
 QFrame#dashboardCard:hover { border-color: #2b6fd6; }
 QFrame#pageHelp { background: #ffffff; }

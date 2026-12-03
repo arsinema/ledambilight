@@ -8,6 +8,8 @@
 import numpy as np
 from typing import List, Tuple
 import json
+import math
+import os
 
 from .color_engine import compute_dominant_color, mean_color
 
@@ -133,6 +135,14 @@ class StripMapper:
 
         # Базовая раскладка: к ней возвращаемся, когда умная маска HUD снимается
         self._base_boxes = list(self.led_boxes)
+        # Запоминаем параметры сборки: по ним маппинг пересобирается при смене
+        # разрешения кадра и для дополнительных лент. Без этого пересборка
+        # брала ширину 10 px и теряла ручную расстановку (exact_positions).
+        try:
+            self.last_strip_width = max(1, min(200, int(strip_width)))
+        except (TypeError, ValueError):
+            self.last_strip_width = 10
+        self.last_exact_positions = bool(exact_positions)
         return True
 
     def apply_ui_mask(self, mask, frame_width: int, frame_height: int) -> bool:
@@ -295,8 +305,14 @@ class StripMapper:
             "strip_width": strip_width,
             "exact_positions": exact_positions,
         }
-        with open(filepath, 'w', encoding='utf-8') as f:
+        # Атомарная запись: файл автозагружается на старте, и обрыв посреди
+        # записи оставил бы битый JSON — пользователь потерял бы раскладку.
+        tmp_path = filepath + ".tmp"
+        with open(tmp_path, 'w', encoding='utf-8') as f:
             json.dump(data, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, filepath)
 
     def load_from_file(self, filepath: str):
         """Загружает маппинг из JSON и СРАЗУ пересобирает рабочие данные
@@ -326,6 +342,8 @@ class StripMapper:
             points = [(float(point[0]), float(point[1])) for point in raw_path]
         except (TypeError, ValueError, IndexError):
             raise ValueError("led_path должен быть списком пар чисел [x, y]")
+        if not all(math.isfinite(x) and math.isfinite(y) for x, y in points):
+            raise ValueError("координаты led_path должны быть конечными числами")
 
         screen_width = int(data.get("screen_width") or 1920)
         screen_height = int(data.get("screen_height") or 1080)
@@ -336,7 +354,13 @@ class StripMapper:
         self.screen_width = screen_width
         self.screen_height = screen_height
         self.led_path = points
-        self.last_strip_width = data.get("strip_width", 10)
+        # strip_width обязан быть целым: float даёт float-координаты боксов и
+        # TypeError в frame[y0:y1, x0:x1] на каждом кадре.
+        try:
+            self.last_strip_width = int(data.get("strip_width") or 10)
+        except (TypeError, ValueError):
+            self.last_strip_width = 10
+        self.last_strip_width = max(1, min(200, self.last_strip_width))
         self.last_exact_positions = bool(data.get("exact_positions", False))
         return self.build_mapping(strip_width=self.last_strip_width,
                                   exact_positions=self.last_exact_positions)

@@ -129,6 +129,7 @@ class SpotifyClient:
         self.on_track = on_track
         self.on_status = on_status
         self._tokens = {}
+        self._token_lock = threading.Lock()
         self._thread = None
         self._running = False
         self._stop = threading.Event()
@@ -172,6 +173,7 @@ class SpotifyClient:
             server = ThreadingHTTPServer(("127.0.0.1", port), _CallbackHandler)
         except OSError as exc:
             self.last_error = f"порт {port} занят: {exc}"
+            self._status("error", self.last_error)
             return False
         server.spotify_app = self
         self._callback_event.clear()
@@ -198,9 +200,12 @@ class SpotifyClient:
             pass
         if not ok or not self._callback_code:
             self.last_error = self._callback_error or "OAuth не завершён"
+            # Без сигнала GUI навсегда оставался на «Открываю браузер…».
+            self._status("error", self.last_error)
             return False
         if self._callback_state != state:
             self.last_error = "OAuth state не совпал"
+            self._status("error", self.last_error)
             return False
         return self._exchange_code(self._callback_code, verifier)
 
@@ -235,30 +240,38 @@ class SpotifyClient:
         token = self._tokens.get("access_token")
         if token and float(self._tokens.get("expires_at", 0)) > time.time() + 60:
             return token
-        refresh = self._tokens.get("refresh_token")
-        if not refresh:
-            return ""
-        try:
-            self._tokens.update(self._post_token({
-                "grant_type": "refresh_token", "refresh_token": refresh,
-                "client_id": self.client_id,
-            }))
-            if not self._tokens.get("refresh_token"):
-                self._tokens["refresh_token"] = refresh
-            self._save_tokens()
-            return self._tokens.get("access_token", "")
-        except Exception as exc:
-            self.last_error = str(exc)
-            text = str(exc).lower()
-            if "invalid_grant" in text or "invalid_client" in text:
-                # Мёртвый refresh_token: не долбим Spotify каждые 2 секунды.
-                self._tokens = {}
-                secrets.delete_secret("spotify_tokens")
-                self._running = False
-                self._status("error", "Spotify: требуется повторная авторизация")
-            else:
-                self._status("error", str(exc))
-            return ""
+        # Обновление под блокировкой: поток опроса и кнопка управления в GUI
+        # иначе обновляли токен одновременно, и второй ответ затирал рабочий
+        # refresh_token (Spotify его ротирует при каждом обновлении).
+        with self._token_lock:
+            token = self._tokens.get("access_token")
+            if token and float(self._tokens.get("expires_at", 0)) > time.time() + 60:
+                return token
+            refresh = self._tokens.get("refresh_token")
+            if not refresh:
+                return ""
+            try:
+                result = self._post_token({
+                    "grant_type": "refresh_token", "refresh_token": refresh,
+                    "client_id": self.client_id,
+                })
+                self._tokens.update(result)
+                if not self._tokens.get("refresh_token"):
+                    self._tokens["refresh_token"] = refresh
+                self._save_tokens()
+                return self._tokens.get("access_token", "")
+            except Exception as exc:
+                self.last_error = str(exc)
+                text = str(exc).lower()
+                if "invalid_grant" in text or "invalid_client" in text:
+                    # Мёртвый refresh_token: не долбим Spotify каждые 2 секунды.
+                    self._tokens = {}
+                    secrets.delete_secret("spotify_tokens")
+                    self._running = False
+                    self._status("error", "Spotify: требуется повторная авторизация")
+                else:
+                    self._status("error", str(exc))
+                return ""
 
     def _api(self, method, path, params=None, timeout=15):
         import requests
@@ -313,7 +326,9 @@ class SpotifyClient:
         thread = self._thread
         self._thread = None
         if thread is not None:
-            thread.join(timeout=3)
+            # join(3) в GUI-потоке подвешивал окно при «Отключить» и при выходе;
+            # поколение уже сменено, поток завершится сам после текущего запроса.
+            thread.join(timeout=0.5)
 
     @property
     def running(self):
@@ -339,6 +354,10 @@ class SpotifyClient:
             if self.current:
                 self.current = {}
                 self.palette = []
+                # Сбрасываем и обложку: иначе после паузы/пустого плеера
+                # палитра больше не пересчитывалась до конца сессии.
+                self._last_art_url = ""
+                self._last_art_data = b""
                 if callable(self.on_track):
                     self.on_track({})
             return

@@ -14,6 +14,7 @@ import json
 import math
 import os
 import sys
+import time
 
 from PyQt5.QtCore import QPointF, QRectF, QSize, Qt, QTimer
 from PyQt5.QtGui import (
@@ -59,6 +60,7 @@ class RoomView(QWidget):
         self._total = 90
         self._flat = QColor(90, 130, 255)
         self._path = []
+        self._leds_at = 0.0
         self._linear = False
         self._auto_rotate = False
         self._phase = 0.0
@@ -107,6 +109,10 @@ class RoomView(QWidget):
                 with open(manifest_path, "r", encoding="utf-8") as handle:
                     self._manifest = json.load(handle)
                 views = self._manifest.get("views", [])
+                for view in views:
+                    if isinstance(view, dict):
+                        for key in ("screen", "bezel"):
+                            view[key] = self._canonical_quad(view.get(key))
                 pixmaps = []
                 for view in views:
                     path = os.path.join(directory, view.get("file", ""))
@@ -131,6 +137,7 @@ class RoomView(QWidget):
     # ------------------------------------------------------------------
     def set_leds(self, pixels, offset=0, total=0):
         self._pixels = [tuple(int(v) for v in p) for p in (pixels or [])]
+        self._leds_at = time.monotonic()
         self._offset = max(0, int(offset or 0))
         self._total = max(len(self._pixels) + self._offset, int(total or 0))
         if self._pixels:
@@ -139,12 +146,16 @@ class RoomView(QWidget):
         self.update()
 
     def set_flat_color(self, rgb):
-        if not self._pixels:
-            try:
-                self._flat = QColor(int(rgb[0]), int(rgb[1]), int(rgb[2]))
-            except (TypeError, ValueError):
-                pass
-            self.update()
+        try:
+            self._flat = QColor(int(rgb[0]), int(rgb[1]), int(rgb[2]))
+        except (TypeError, ValueError, IndexError):
+            return
+        # Если покадровых данных давно нет, комната должна вернуться к
+        # одиночному цвету (BLE, визуализатор, standby), а не залипать на
+        # последнем кадре WLED: раньше флаг «есть пиксели» никогда не снимался.
+        if self._pixels and time.monotonic() - self._leds_at > 1.5:
+            self._pixels = []
+        self.update()
 
     def set_strip_points(self, points):
         """Нормализованные точки текущей раскладки (0..1 по экрану)."""
@@ -212,6 +223,27 @@ class RoomView(QWidget):
         top = ((1 - u) * tl[0] + u * tr[0], (1 - u) * tl[1] + u * tr[1])
         bottom = ((1 - u) * bl[0] + u * br[0], (1 - u) * bl[1] + u * br[1])
         return (1 - v) * top[0] + v * bottom[0], (1 - v) * top[1] + v * bottom[1]
+
+    @staticmethod
+    def _canonical_quad(quad):
+        """Приводит 4 угла к порядку TL, TR, BR, BL.
+
+        В assets/room/room.json углы записаны снизу вверх (BL, BR, TR, TL),
+        а _quad_point считал первый угол верхним левым — путь ленты
+        отображался зеркально по вертикали. Определяем углы геометрически,
+        чтобы не зависеть от порядка в манифесте.
+        """
+        if not isinstance(quad, (list, tuple)) or len(quad) != 4:
+            return quad
+        try:
+            points = [(float(x), float(y)) for x, y in quad]
+        except (TypeError, ValueError):
+            return quad
+        tl = min(points, key=lambda p: p[0] + p[1])
+        br = max(points, key=lambda p: p[0] + p[1])
+        tr = max(points, key=lambda p: p[0] - p[1])
+        bl = min(points, key=lambda p: p[0] - p[1])
+        return [tl, tr, br, bl]
 
     # ------------------------------------------------------------------
     # Отрисовка
@@ -354,7 +386,11 @@ class RoomView(QWidget):
                          f"Развёртка ленты · {count} диодов · порядок 1 → {count}")
 
     def _draw_led(self, painter, point, color, index, show_number=True, spacing=8.0):
-        color = self._visible_color(color)
+        active = self._offset <= index < self._offset + len(self._pixels)
+        # Пропущенные/погашенные диоды не подсвечиваем: иначе тёмный (8,8,10)
+        # превращался в ярко-синий и «выключенные» выглядели живыми.
+        if not self._pixels or active:
+            color = self._visible_color(color)
         pulse = 0.75 + 0.25 * math.sin(self._phase + index * 0.25)
         glow_radius = max(5.0, min(11.0, spacing * 0.85))
         core_radius = max(2.0, min(3.6, spacing * 0.28))

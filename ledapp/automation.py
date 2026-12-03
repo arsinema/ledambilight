@@ -137,15 +137,25 @@ def _as_text(value):
     return str(value or "").lower()
 
 
+def _parse_hhmm(value):
+    """'22:30' -> 1350. None, если формат неверный."""
+    try:
+        hour_text, minute_text = str(value).strip().split(":")[:2]
+        hour, minute = int(hour_text), int(minute_text)
+    except (TypeError, ValueError):
+        return None
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None
+    return hour * 60 + minute
+
+
 def _time_in_range(now, start, end):
-    def parse(value, fallback):
-        try:
-            hour, minute = str(value).split(":")[:2]
-            return int(hour) * 60 + int(minute)
-        except Exception:
-            return fallback
-    start_min = parse(start, 0)
-    end_min = parse(end, 24 * 60 - 1)
+    start_min = _parse_hhmm(start)
+    end_min = _parse_hhmm(end)
+    # Кривое время («22.00», пустая строка) не должно молча превращаться в
+    # окно 00:00-23:59: правило срабатывало бы не тогда, когда задумано.
+    if start_min is None or end_min is None:
+        return False
     current = now.hour * 60 + now.minute
     if start_min <= end_min:
         return start_min <= current <= end_min
@@ -274,15 +284,40 @@ class AutomationEngine:
         for rule in self.rules:
             if not rule.enabled:
                 continue
-            if rule.last_run and now - rule.last_run < rule.cooldown:
-                continue
-            if not _match_trigger(rule, event, payload, wall):
-                continue
-            if not all(_condition_ok(item, context, wall) for item in rule.conditions):
-                continue
+            ttype = rule.trigger.get("type", "process")
+            if ttype in ("time", "audio"):
+                # События-«уровни» приходят регулярно, пока условие истинно
+                # (время — раз в 30 с, громкость — раз в секунду). Фронт держим
+                # только для СВОЕГО типа события: чужое событие (процесс, окно)
+                # раньше сбрасывало флаг, и правило времени срабатывало заново
+                # на каждом чужом вызове.
+                if event != ttype:
+                    continue
+                if not _match_trigger(rule, event, payload, wall):
+                    rule._level_on = False
+                    continue
+                if getattr(rule, "_level_on", False):
+                    continue
+                # Условия проверяем ДО взведения фронта: иначе правило с
+                # ложным «если» навсегда блокировалось до спада уровня.
+                if not all(_condition_ok(item, context, wall) for item in rule.conditions):
+                    continue
+                if rule.last_run and now - rule.last_run < rule.cooldown:
+                    continue
+                rule._level_on = True
+            else:
+                if rule.last_run and now - rule.last_run < rule.cooldown:
+                    continue
+                if not _match_trigger(rule, event, payload, wall):
+                    continue
+                if not all(_condition_ok(item, context, wall) for item in rule.conditions):
+                    continue
             rule.last_run = now
             for action in rule.actions:
                 matches.append(RuleMatch(rule, copy.deepcopy(action)))
+        # Порядок — по убыванию priority (как и раньше). Исполнитель в GUI
+        # применяет их в обратном порядке, чтобы высокий приоритет перекрывал
+        # низкий, а не наоборот.
         return matches
 
 

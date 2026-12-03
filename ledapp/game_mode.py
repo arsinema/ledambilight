@@ -62,7 +62,14 @@ def _is_fullscreen(hwnd):
         # Обычное maximized-окно с заголовком/рамкой не должно считаться игрой:
         # оно тоже почти вплотную закрывает монитор, но это рабочий стол.
         style = win32gui.GetWindowLong(hwnd, win32con.GWL_STYLE)
-        if style & win32con.WS_CAPTION:
+        # Отсекаем именно РАЗВЁРНУТОЕ окно с рамкой — это рабочий стол.
+        # Полноэкранные игры иногда тоже имеют бит WS_CAPTION, поэтому одного
+        # стиля мало: после прошлого аудита такие игры перестали определяться.
+        try:
+            zoomed = bool(win32gui.IsZoomed(hwnd))
+        except Exception:
+            zoomed = False
+        if zoomed and (style & win32con.WS_CAPTION):
             return False
         left, top, right, bottom = win32gui.GetWindowRect(hwnd)
         monitor = win32api.MonitorFromWindow(hwnd, win32con.MONITOR_DEFAULTTONEAREST)
@@ -109,7 +116,13 @@ def process_alive(pid):
 
 def normalize_profile(raw):
     """Допустимые режимы игры."""
-    mode = str((raw or {}).get("mode", "ambilight_audio"))
+    # В старых/правленных руках конфигах значение могло быть строкой или null:
+    # (raw or {}).get(...) на строке падал AttributeError при построении вкладок.
+    if isinstance(raw, str):
+        raw = {"mode": raw}
+    if not isinstance(raw, dict):
+        raw = {}
+    mode = str(raw.get("mode", "ambilight_audio"))
     if mode == "ignore":
         return {"mode": "ignore"}
     if mode not in ("ambilight", "ambilight_audio", "visualizer", "spectrum"):

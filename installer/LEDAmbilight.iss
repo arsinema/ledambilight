@@ -3,7 +3,11 @@
 ; Requires the onedir build in ..\dist\LEDAmbilight (python build_exe.py --portable).
 
 #define MyAppName "LED Ambilight"
+; Версию передаёт build_installer.py (/DMyAppVersion=...), чтобы она совпадала
+; с ledapp.__version__, а не устаревала правкой в этом файле.
+#ifndef MyAppVersion
 #define MyAppVersion "2.0.1"
+#endif
 #define MyAppPublisher "arsinema"
 #define MyAppURL "https://github.com/arsinema/ledambilight"
 #define MyAppExeName "LEDAmbilight.exe"

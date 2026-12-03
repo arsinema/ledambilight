@@ -27,11 +27,24 @@ def _path():
 
 
 def _load():
+    path = _path()
+    if not os.path.exists(path):
+        return {}
     try:
-        with open(_path(), "r", encoding="utf-8") as handle:
+        with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
-            return data if isinstance(data, dict) else {}
-    except (OSError, ValueError, TypeError):
+        if not isinstance(data, dict):
+            raise ValueError("корень integrations.json должен быть объектом")
+        return data
+    except (OSError, ValueError, TypeError) as exc:
+        # Раньше здесь молча возвращался пустой словарь, и следующая запись
+        # любого секрета стирала все остальные. Теперь битый файл откладываем
+        # в .broken (его можно восстановить руками) и громко пишем в журнал.
+        log.error("Хранилище секретов повреждено (%s): %s", path, exc)
+        try:
+            os.replace(path, path + ".broken")
+        except OSError:
+            log.debug("Не удалось отложить битый файл секретов", exc_info=True)
         return {}
 
 

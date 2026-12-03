@@ -43,6 +43,8 @@ async def _get_now_playing_async():
         return None
 
     info = await session.try_get_media_properties_async()
+    if info is None:
+        return None
     thumb_bytes = None
     thumb_ref = info.thumbnail
     if thumb_ref is not None:
@@ -139,11 +141,14 @@ class NowPlayingMonitor:
                     key = (info["artist"], info["title"])
                     track_name = f"{info['artist']} - {info['title']}".strip(" -")
                     if key != self._last_key:
-                        self._last_key = key
                         color = _extract_color_from_image_bytes(info["thumbnail"]) if info["thumbnail"] else None
                         with self._lock:
                             self._color = color
                             self._track_name = track_name
+                        # Ключ фиксируем только вместе с обложкой: Windows иногда
+                        # отдаёт thumbnail не сразу, и раньше цвет не появлялся
+                        # до конца трека.
+                        self._last_key = key if info["thumbnail"] else None
                     else:
                         with self._lock:
                             self._track_name = track_name

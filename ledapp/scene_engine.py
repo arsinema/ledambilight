@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import math
 import threading
 import time
 from dataclasses import dataclass, field
@@ -10,6 +12,8 @@ import numpy as np
 
 from .effects import _color, render_effect
 from .scene_model import Composition, normalize_compositions
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -36,11 +40,17 @@ class NotificationBus:
 
     def push(self, text="", color=(80, 200, 255), source="", duration=2.0,
              pattern="pulse"):
+        try:
+            seconds = float(duration)
+        except (TypeError, ValueError):
+            seconds = 2.0
+        if not math.isfinite(seconds):
+            seconds = 2.0
         event = NotificationEvent(
             text=str(text)[:200],
             color=_color(color, (80, 200, 255)).astype(int).tolist(),
             source=str(source)[:80],
-            duration=max(0.2, min(30.0, float(duration))),
+            duration=max(0.2, min(30.0, seconds)),
             pattern=str(pattern or "pulse"),
         )
         with self._lock:
@@ -117,15 +127,23 @@ class SceneRenderer:
 
     def __init__(self, notifications=None):
         self.notifications = notifications or NotificationBus()
-        self._last = None
-        self._last_comp_id = None
+        # Состояние перехода/сглаживания — отдельно для каждой длины ленты:
+        # один и тот же рендерер обслуживает основную ленту и дополнительные
+        # WLED другого размера, и общий _last сбрасывался на каждом кадре,
+        # из-за чего переходы не срабатывали вовсе.
+        self._states = {}
         self._switch_at = 0.0
         self._last_time = None
-        self._transition_from = None
-        self._transition_start = 0.0
+
+    def _state_for(self, n):
+        state = self._states.get(n)
+        if state is None:
+            state = {"last": None, "comp_id": None, "from": None, "start": 0.0}
+            self._states[n] = state
+        return state
 
     def render(self, composition, screen_pixels=None, audio=None,
-               palette=None, now=None, led_count=None):
+               palette=None, now=None, led_count=None, stream=None):
         if not isinstance(composition, Composition):
             composition = Composition.from_dict(composition)
         composition.normalized()
@@ -174,37 +192,52 @@ class SceneRenderer:
             weights = _mask_weights(layer.mask, n)
             base = blend(base, values, layer.blend, layer.opacity * weights)
 
+        # Уведомления должны быть видны и в композиции без слоя notification:
+        # иначе действие «Показать уведомление» молча не рисовало ничего.
+        if not any(layer.type == "notification" for layer in layers) and active_notes:
+            try:
+                note = active_notes[-1]
+                overlay = render_effect(
+                    "notification", n, now,
+                    {"color": note.color, "speed": 1.6},
+                    audio, palette, screen_pixels,
+                )
+                base = blend(base, overlay, "screen", 0.85)
+            except Exception:
+                log.debug("Не удалось наложить уведомление на композицию", exc_info=True)
+
         # Смена композиции или количества диодов не должна оставлять
-        # _last от старой формы: иначе blend падает на каждом следующем кадре.
-        if self._last is not None and self._last.shape != base.shape:
-            self._last = None
-            self._transition_from = None
+        # last от старой формы: иначе blend падает на каждом следующем кадре.
+        state = self._state_for(stream if stream is not None else n)
+        last = state["last"]
+        if last is not None and last.shape != base.shape:
+            state["last"] = None
+            state["from"] = None
+            last = None
 
-        if (self._last is not None and composition.id != self._last_comp_id
+        if (last is not None and composition.id != state["comp_id"]
                 and composition.transition_ms > 0):
-            self._transition_from = self._last.copy()
-            self._transition_start = now
-            self._last_comp_id = composition.id
+            state["from"] = last.copy()
+            state["start"] = now
+            state["comp_id"] = composition.id
 
-        if self._transition_from is not None:
+        if state["from"] is not None:
             duration = max(1, composition.transition_ms) / 1000.0
-            elapsed = max(0.0, now - self._transition_start)
+            elapsed = max(0.0, now - state["start"])
             if elapsed < duration:
                 alpha = elapsed / duration
-                base = self._transition_from * (1.0 - alpha) + base * alpha
+                base = state["from"] * (1.0 - alpha) + base * alpha
             else:
-                self._transition_from = None
-        elif self._last is not None and self._last_comp_id == composition.id:
+                state["from"] = None
+        elif last is not None and state["comp_id"] == composition.id:
             # Мягкое сглаживание только на уровне композиции, без лишней
             # инерции у эффектов с собственным временем.
-            base = self._last * 0.15 + base * 0.85
+            base = last * 0.15 + base * 0.85
 
-        if self._last_comp_id != composition.id:
-            self._last_comp_id = composition.id
+        if state["comp_id"] != composition.id:
+            state["comp_id"] = composition.id
             self._switch_at = now
-        elif self._transition_from is None:
-            self._transition_from = None
-        self._last = base.copy()
+        state["last"] = base.copy()
         self._last_time = now
         return np.clip(base, 0.0, 255.0)
 
@@ -219,10 +252,23 @@ def active_composition(config):
     if not section.get("enabled", False):
         return None
     active = section.get("active", "")
-    for comp in compositions_from_config(config):
+    comps = compositions_from_config(config)
+    for comp in comps:
         if comp.id == active:
             return comp
-    comps = compositions_from_config(config)
+    # id в конфиге мог быть записан «как есть» (с пробелами/кириллицей), а
+    # нормализация приводит его к безопасному виду — сравниваем и так.
+    if active:
+        try:
+            normalized = Composition(id=active).normalized().id
+        except Exception:
+            normalized = ""
+        for comp in comps:
+            if normalized and comp.id == normalized:
+                return comp
+        for comp in comps:
+            if comp.id.startswith(f"{active}-"):
+                return comp
     return comps[0] if comps else None
 
 

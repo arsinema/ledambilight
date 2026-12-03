@@ -18,6 +18,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+from ledapp import __version__ as APP_VERSION  # noqa: E402
+
 ISS = ROOT / "installer" / "LEDAmbilight.iss"
 DEFAULT_SOURCE = ROOT / "dist" / "LEDAmbilight"
 
@@ -59,15 +62,20 @@ def main():
         return 1
     print(f"ISCC: {iscc}")
     print(f"Источник: {source}")
+    print(f"Версия: {APP_VERSION}")
     result = subprocess.run(
-        [iscc, f"/DMySourceDir={source}", str(ISS)], cwd=str(ROOT)
+        [iscc, f"/DMySourceDir={source}", f"/DMyAppVersion={APP_VERSION}", str(ISS)],
+        cwd=str(ROOT),
     )
     if result.returncode != 0:
         return result.returncode
-    installers = sorted((ROOT / "dist" / "installer").glob("LEDAmbilight-*-setup.exe"))
-    if installers:
-        setup = installers[-1]
-        print(f"Готово: {setup} ({setup.stat().st_size / (1024 * 1024):.1f} МБ)")
+    # Ищем именно установщик этой версии: sorted(...)[-1] при 2.0.9/2.0.10
+    # выбирал старый файл из неудаляемого dist\installer.
+    setup = ROOT / "dist" / "installer" / f"LEDAmbilight-{APP_VERSION}-setup.exe"
+    if not setup.is_file():
+        print(f"Установщик не создан: {setup}")
+        return 1
+    print(f"Готово: {setup} ({setup.stat().st_size / (1024 * 1024):.1f} МБ)")
     return 0
 
 

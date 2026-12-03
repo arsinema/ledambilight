@@ -56,8 +56,13 @@ class TelegramTests(unittest.TestCase):
         bot = TelegramBot()
         self.assertFalse(bot.send("hello"))
         bot.chat_id = "123"
+        # У остановленного бота очередь не разбирает никто: send() обязан
+        # честно вернуть False, а не делать вид, что сообщение уйдёт.
+        self.assertFalse(bot.send("hello"))
+        self.assertEqual(bot.last_error, "бот не запущен")
+        bot._running = True
         self.assertTrue(bot.send("hello"))
-        self.assertFalse(bot.running)
+        self.assertFalse(bot.running is False)
 
 
 class WindowsNotificationTests(unittest.TestCase):

@@ -35,6 +35,7 @@ class WindowsNotificationMonitor:
         self._running = False
         self._stop = threading.Event()
         self._seen = set()
+        self._generation = 0
         self.last_error = ""
         self.access = "unknown"
 
@@ -46,34 +47,44 @@ class WindowsNotificationMonitor:
             return True
         self._running = True
         self._stop.clear()
-        self._thread = threading.Thread(target=self._run, daemon=True,
-                                        name="windows-notifications")
+        self._generation += 1
+        self._thread = threading.Thread(
+            target=self._run, args=(self._generation,), daemon=True,
+            name="windows-notifications",
+        )
         self._thread.start()
         return True
 
     def stop(self):
         self._running = False
         self._stop.set()
+        self._generation += 1
         if self._thread is not None:
-            self._thread.join(timeout=3)
+            # Долгий join подвешивал GUI: поток может спать до 3 секунд в
+            # опросе уведомлений. Поколение уже сменено, старый поток завершится сам.
+            self._thread.join(timeout=0.2)
             self._thread = None
 
     @property
     def running(self):
         return self._running
 
-    def _run(self):
+    def _run(self, generation):
         try:
-            asyncio.run(self._loop())
+            asyncio.run(self._loop(generation))
         except Exception as exc:
             self.last_error = str(exc)
             log.warning("Windows notifications: %s", exc)
-            self._status("error", str(exc))
+            if generation == self._generation:
+                self._status("error", str(exc))
         finally:
-            self._running = False
-            self._status("stopped", "")
+            # Поколение проверяем, чтобы умирающий старый поток не погасил
+            # только что запущенный новый монитор.
+            if generation == self._generation:
+                self._running = False
+                self._status("stopped", "")
 
-    async def _loop(self):
+    async def _loop(self, generation):
         listener = UserNotificationListener.current
         status = await listener.request_access_async()
         allowed = getattr(UserNotificationListenerAccessStatus, "ALLOWED", 1)
@@ -84,7 +95,7 @@ class WindowsNotificationMonitor:
             return
         self._status("connected", "")
         first_batch = True
-        while self._running and not self._stop.is_set():
+        while self._running and generation == self._generation and not self._stop.is_set():
             try:
                 items = await listener.get_notifications_async(NotificationKinds.TOAST)
                 for item in items or []:

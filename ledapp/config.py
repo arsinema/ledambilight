@@ -460,7 +460,7 @@ _INT_RANGES = {
     "analysis_area_percent": (30, 100, 60),
     # плотность держим целой: она сравнивается с пресетами в выпадающем списке
     "strip_density": (1, 300, 30),
-    "sample_width": (4, 64, 10),
+    "sample_width": (4, 40, 10),
 }
 
 _FLOAT_RANGES = {
@@ -495,13 +495,26 @@ _NESTED_RANGES = {
     ("adaptive_fps", "min_fps"): (1, 60, 30),
     ("power", "limit_ma"): (0, 50000, 0),
     ("power", "led_ma"): (1, 200, 55),
-    ("auto_pause", "idle_minutes"): (1, 120, 5),
+    ("auto_pause", "idle_minutes"): (0, 120, 5),
     ("content", "fade_level"): (0.0, 1.0, 0.15),
     ("remote", "port"): (1024, 65535, 8765),
     ("lamp", "temperature"): (0.0, 1.0, 0.35),
     ("lamp", "brightness"): (0.05, 1.0, 0.7),
     ("sunrise", "duration_minutes"): (1, 120, 20),
     ("mqtt", "port"): (1, 65535, 1883),
+    # Числовые параметры звука: без них null/строка из config.json или пресета
+    # доезжали до аудио-потока и роняли его TypeError на первом чанке.
+    ("audio", "sensitivity"): (0.1, 10.0, 1.0),
+    ("audio", "bass_gain"): (0.0, 5.0, 1.0),
+    ("audio", "mid_gain"): (0.0, 5.0, 1.0),
+    ("audio", "treble_gain"): (0.0, 5.0, 1.0),
+    ("audio", "envelope_attack"): (0.01, 1.0, 0.5),
+    ("audio", "envelope_release"): (0.01, 1.0, 0.15),
+    ("audio", "peak_threshold"): (1.0, 10.0, 1.8),
+    ("audio", "input_gain"): (0.5, 8.0, 2.0),
+    ("audio", "flash_duration"): (0.02, 2.0, 0.15),
+    ("audio", "flash_intensity"): (0.0, 3.0, 1.0),
+    ("audio", "tint_strength"): (0.0, 1.0, 0.35),
 }
 
 
@@ -603,6 +616,30 @@ def _sanitize(config):
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", accent):
         accent = "#2b6fd6"
     ui["accent"] = accent.lower()
+
+    # Standby: цвет «дыхания» индексируется как три канала, поэтому null или
+    # строка в fixed_color роняли вкладку Standby ещё до отрисовки.
+    standby = config.setdefault("standby", {})
+    color = standby.get("fixed_color")
+    if not isinstance(color, (list, tuple)) or len(color) < 3:
+        standby["fixed_color"] = [80, 60, 180]
+    else:
+        try:
+            standby["fixed_color"] = [
+                max(0, min(255, int(v))) for v in list(color)[:3]
+            ]
+        except (TypeError, ValueError):
+            standby["fixed_color"] = [80, 60, 180]
+    if standby.get("source") not in ("fixed", "weather", "spotify"):
+        standby["source"] = "fixed"
+
+    # "spectrum" — реальное четвёртое значение режима звука, которое пишет GUI;
+    # без него проверка ниже молча возвращала бы hybrid.
+    audio = config.setdefault("audio", {})
+    if audio.get("mode") not in ("hybrid", "flash", "visualizer", "spectrum"):
+        audio["mode"] = "hybrid"
+    if audio.get("source") not in ("loopback", "input"):
+        audio["source"] = "loopback"
 
     # Вложенные секции 2.0: повреждённый null/строка не должны ронять GUI
     # уже после старта (например, integrations.spotify.get()).

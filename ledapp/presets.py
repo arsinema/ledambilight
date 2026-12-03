@@ -134,16 +134,25 @@ def validate_preset(data):
 
 
 def apply_preset(config, data):
-    """Возвращает новый конфиг с настройками из пресета."""
+    """Применяет пресет к словарю config НА МЕСТЕ и возвращает его же.
+
+    Возвращать новый объект нельзя: ComposerWidget/AutomationWidget/
+    AutomationEngine держат ссылку на исходный словарь. При импорте
+    (gui.py: self.config = apply_preset(...)) их правки уходили в старый dict,
+    а сохранялся новый — изменения терялись молча.
+    """
     preset = validate_preset(data)
-    new_config = copy.deepcopy(config)
+    merged = copy.deepcopy(config)
     for key, value in preset["settings"].items():
         if (isinstance(value, dict)
-                and isinstance(new_config.get(key), dict)):
-            new_config[key] = _deep_merge(new_config[key], copy.deepcopy(value))
+                and isinstance(merged.get(key), dict)):
+            merged[key] = _deep_merge(merged[key], copy.deepcopy(value))
         else:
-            new_config[key] = copy.deepcopy(value)
-    return _sanitize(new_config)
+            merged[key] = copy.deepcopy(value)
+    merged = _sanitize(merged)
+    config.clear()
+    config.update(merged)
+    return config
 
 
 def mapping_payload(data):

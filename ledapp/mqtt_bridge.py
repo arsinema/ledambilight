@@ -41,7 +41,9 @@ def discovery_messages(prefix, discovery_prefix="homeassistant"):
         "command_topic": f"{prefix}/set",
         "state_topic": f"{prefix}/ha_state",
         "brightness": True,
-        "brightness_scale": 100,
+        # Внутренняя шкала яркости приложения — 10..150 %, поэтому и HA должна
+        # ждать 0..150: при scale=100 состояние обрезалось до 100 %.
+        "brightness_scale": 150,
         "supported_color_modes": ["brightness"],
         "availability_topic": f"{prefix}/availability",
         "payload_available": "online",

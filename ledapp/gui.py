@@ -902,10 +902,12 @@ class MainWindow(QMainWindow):
         )
         self.worker.status_changed.connect(
             lambda text: self._automation_handle("wled_lost", {"text": text})
-            if any(marker in str(text).lower() for marker in
-                   ("перестал", "не отвечает", "связь потеряна")) else None
+            if (self._capture_running
+                and any(marker in str(text).lower() for marker in
+                        ("перестал", "не отвечает", "связь потеряна"))) else None
         )
         self.worker.beat_update.connect(self.on_beat_update)
+        self.worker.finished.connect(self._on_worker_finished)
         self.worker.start()
         QTimer.singleShot(800, self._load_startup_mapping)
 
@@ -1020,6 +1022,22 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(4000, self._compact_memory)
         QTimer.singleShot(9000, self._compact_memory)
 
+    def _on_worker_finished(self):
+        """Фоновый поток завершился (например, после 5 сбоев подряд).
+
+        Без этой реакции GUI продолжал считать, что захват идёт, а кнопки
+        складывали команды в очередь мёртвого потока.
+        """
+        if self._really_quit:
+            return
+        self._capture_running = False
+        self.status_label.setText(
+            "Фоновый поток остановлен из-за ошибок — перезапусти приложение"
+        )
+        dot = getattr(self, "status_dot", None)
+        if dot is not None:
+            dot.setStyleSheet("color: #e05050; font-size: 14px;")
+
     def _compact_memory(self):
         try:
             gc.collect()
@@ -1034,7 +1052,9 @@ class MainWindow(QMainWindow):
             from .hotkeys import HotkeyFilter
             self.hotkey_filter = HotkeyFilter(self)
             self.hotkey_filter.triggered.connect(self._on_hotkey)
-            QApplication.instance().installNativeEventFilter(self.hotkey_filter)
+            QApplication.instance().installNativeEventFilter(
+                self.hotkey_filter.native_filter
+            )
             self.hotkey_filter.set_enabled(True)
         except Exception:
             log.exception("Не удалось включить горячие клавиши")
@@ -2517,9 +2537,13 @@ class MainWindow(QMainWindow):
         try:
             from .config import save_config
             save_config(loaded)
-            # Подхватываем импорт в память: иначе первое же изменение любого
-            # слайдера перезаписало бы файл старыми настройками
-            self.config = load_config()
+            # Подхватываем импорт в память, но В ТОТ ЖЕ словарь: ComposerWidget,
+            # AutomationWidget и AutomationEngine держат ссылку на него, и
+            # подмена объекта осиротила бы все их дальнейшие правки.
+            fresh = load_config()
+            self.config.clear()
+            self.config.update(fresh)
+            self._refresh_widgets_after_import()
             QMessageBox.information(
                 self, "Импорт", "Настройки импортированы. Перезапусти приложение, чтобы применить их."
             )
@@ -2949,6 +2973,10 @@ class MainWindow(QMainWindow):
     def _automation_audio_tick(self):
         if self.__dict__.get("automation_engine") is None:
             return
+        # После stop() снимок AudioState замирает на последних значениях, и
+        # правила «Громкость > …» продолжали срабатывать на выключенном звуке.
+        if not getattr(self.worker.audio, "is_running", False):
+            return
         try:
             state = self.worker.audio.get_state()
             self._automation_handle("audio", {
@@ -2971,8 +2999,20 @@ class MainWindow(QMainWindow):
                 "volume": self.worker.audio.get_state().volume,
             }
             matches = engine.handle(event, payload or {}, context)
+            # Движок отдаёт совпадения по убыванию priority. Применяем их в
+            # обратном порядке, чтобы правило с большим приоритетом выполнялось
+            # последним и перекрывало низкое (иначе побеждало низкое).
+            by_rule = {}
+            order = []
             for match in matches:
-                self._run_automation_action(match.rule, match.action)
+                key = id(match.rule)
+                if key not in by_rule:
+                    by_rule[key] = []
+                    order.append(key)
+                by_rule[key].append(match)
+            for key in reversed(order):
+                for match in by_rule[key]:
+                    self._run_automation_action(match.rule, match.action)
         except Exception:
             log.exception("Ошибка автоматизации для события %s", event)
 
@@ -3107,9 +3147,24 @@ class MainWindow(QMainWindow):
         self.integrations_widget.set_spotify_status("Открываю браузер для Spotify…")
 
         def authorize():
-            ok = client.authorize()
+            try:
+                ok = client.authorize()
+            except Exception as exc:
+                log.exception("Авторизация Spotify не удалась")
+                ok = False
+                client.last_error = str(exc)
             if ok:
+                if self.spotify_client is not client:
+                    # Пока шла авторизация, пользователь нажал «Отключить»:
+                    # токены authorize() уже сохранил — откатываем и не
+                    # поднимаем поллер.
+                    client.logout()
+                    return
                 client.start()
+                return
+            message = getattr(client, "last_error", "") or "авторизация не завершена"
+            # Конфиг и виджеты — только в GUI-потоке: здесь мы в сетевом.
+            self.spotify_status_changed.emit("auth_failed", message)
         self._spotify_auth_thread = threading.Thread(
             target=authorize, daemon=True, name="spotify-auth"
         )
@@ -3153,6 +3208,13 @@ class MainWindow(QMainWindow):
         self._spotify_control_thread.start()
 
     def _on_spotify_status(self, state, message):
+        if state == "auth_failed":
+            # Авторизация не удалась: снимаем enabled, иначе после перезапуска
+            # приложение снова пытается стартовать неавторизованный клиент.
+            cfg = self.config.setdefault("integrations", {}).setdefault("spotify", {})
+            cfg["enabled"] = False
+            self._queue_save()
+            state = "error"
         if self.integrations_widget is not None:
             text = {"connected": "Подключён", "error": f"Ошибка: {message}",
                     "stopped": "Остановлен"}.get(state, state)
@@ -4366,14 +4428,23 @@ class MainWindow(QMainWindow):
         """Обновляет параметры ленты (метраж, плотность, всего диодов)"""
         meters = self.strip_meters_spin.value()
         density = self._get_strip_density()
-        total_leds = int(round(meters * density))  # Округляем до целого числа
+        # Та же граница, что в config._sanitize, иначе значение молча урежется
+        # при следующем старте (а протокол DRGB всё равно передаёт до 490).
+        total_leds = min(1000, int(round(meters * density)))
         initializing = bool(getattr(self, "_strip_params_initializing", False))
+        length_changed = getattr(self, "_strip_params_last", None) != (meters, density)
+        self._strip_params_last = (meters, density)
 
-        self.strip_total_leds_label.setText(
-            str(int(self.config.get("wled_led_count", total_leds)))
-            if initializing else str(total_leds)
-        )
-        if not initializing:
+        if initializing or not length_changed:
+            # Меняется диагональ или что-то ещё — число диодов не трогаем.
+            # Раньше правка диагонали пересчитывала его как метры×плотность и
+            # рабочие 87 молча превращались в 90 (чёрный правый край).
+            shown = int(self.config.get("wled_led_count", total_leds))
+        else:
+            shown = total_leds
+        self.strip_total_leds_label.setText(str(shown))
+
+        if not initializing and length_changed:
             self._set_top("strip_meters", meters)
             self._set_top("strip_density", density)
             self._set_top("wled_led_count", total_leds)
@@ -4841,6 +4912,11 @@ class MainWindow(QMainWindow):
 
     def _restart_capture_for_region(self):
         """Перезапускает захват, чтобы ScreenCapture учёл новую область."""
+        # Старый маппинг построен в координатах прежней области: после смены
+        # региона _align_mapping_to_frame не сдвигает путь, а сжимает его
+        # целиком в новый кадр, и диоды «съезжают». Честнее сбросить маппинг
+        # (лента временно светит одним цветом) до повторной сборки.
+        self.worker.clear_strip_mapping()
         self.worker.update_config(self.config)
         if not self._capture_running:
             return
@@ -4945,14 +5021,19 @@ class MainWindow(QMainWindow):
     def _on_led_offset_changed(self, value):
         self._set_top("led_start_offset", int(value))
         active = self._active_leds()
-        if len(self.strip_manual_points) > active:
-            del self.strip_manual_points[active:]
+        # Раньше лишние точки молча удалялись — и случайное колесо мыши над
+        # полем «пропустить первых» стирало ручную расстановку. Лишние точки
+        # просто не участвуют: их количество проверяется при сборке маппинга.
+        excess = len(self.strip_manual_points) - active
         self._update_manual_progress_label()
         self._draw_strip_canvas()
-        self.status_label.setText(
+        text = (
             f"Пропущено первых диодов: {value}; активных: {active} — "
             f"нажми «Построить маппинг»"
         )
+        if excess > 0:
+            text += f" (расставлено {len(self.strip_manual_points)}, лишние {excess} не участвуют)"
+        self.status_label.setText(text)
 
     def _on_apply_layout_preset(self):
         """Строит путь по шаблону «витки» — без рисования мышкой."""
@@ -5589,8 +5670,9 @@ class MainWindow(QMainWindow):
         remote_form = QFormLayout(remote_box)
         remote_cfg = self.config.get("remote", {})
         remote_cb = QCheckBox("Включить веб-пульт (телефон в той же Wi-Fi)")
-        remote_cb.setChecked(remote_cfg.get("enabled", True))
+        remote_cb.setChecked(remote_cfg.get("enabled", False))
         remote_cb.stateChanged.connect(self._on_remote_toggled)
+        self.remote_cb = remote_cb
         remote_form.addRow(remote_cb)
 
         self.remote_url_label = QLabel("Пульт выключен")
@@ -5686,6 +5768,7 @@ class MainWindow(QMainWindow):
         mqtt_cb = QCheckBox("Публиковать состояние и принимать команды")
         mqtt_cb.setChecked(mqtt_cfg.get("enabled", False))
         mqtt_cb.stateChanged.connect(self._on_mqtt_toggled)
+        self.mqtt_cb = mqtt_cb
         mqtt_form.addRow(mqtt_cb)
 
         mqtt_row = QHBoxLayout()
@@ -5878,11 +5961,20 @@ class MainWindow(QMainWindow):
 
         try:
             self.config = apply_preset(self.config, preset)
+            payload = mapping_payload(preset)
+            mapping_path = None
+            if payload is not None:
+                mapping_path = self._save_preset_mapping(payload)
+                if mapping_path:
+                    self.config["mapping_file"] = mapping_path
             save_config(self.config)
             self.worker.update_config(self.config)
-            payload = mapping_payload(preset)
-            if payload is not None:
-                self.worker.set_strip_mapper(*payload)
+            if mapping_path:
+                # load_strip_mapping пересоберёт боксы и обновит холст через
+                # mapping_loaded; раньше маппинг жил только в памяти и после
+                # перезапуска терялся.
+                self.worker.load_strip_mapping(mapping_path)
+            self._refresh_widgets_after_import()
         except Exception as exc:
             log.exception("Не удалось применить пресет")
             QMessageBox.critical(self, "Пресет", f"Не удалось применить пресет:\n{exc}")
@@ -5899,6 +5991,25 @@ class MainWindow(QMainWindow):
             self._restart_application()
         else:
             self.status_label.setText("Пресет применён — перезапусти приложение")
+
+    def _save_preset_mapping(self, payload):
+        """Сохраняет маппинг из пресета в файл и возвращает путь (или None)."""
+        try:
+            led_path, screen_w, screen_h, exact, led_count = payload
+            path = os.path.join(APP_DIR, "mapping.preset.json")
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump({
+                    "led_count": int(led_count),
+                    "screen_width": int(screen_w),
+                    "screen_height": int(screen_h),
+                    "led_path": [[float(x), float(y)] for x, y in led_path],
+                    "strip_width": int(self.config.get("sample_width", 10)),
+                    "exact_positions": bool(exact),
+                }, handle, indent=2)
+            return path
+        except (OSError, TypeError, ValueError):
+            log.exception("Не удалось сохранить маппинг из пресета")
+            return None
 
     def _restart_application(self):
         """Перезапускает exe/скрипт через короткий .bat после выхода."""
@@ -5952,6 +6063,18 @@ class MainWindow(QMainWindow):
         self.report_btn.setEnabled(False)
         self.status_label.setText("Собираю диагностику для отчёта…")
         self.worker.run_diagnostics()
+        # Страховка: если диагностика не придёт (воркер умер), кнопка не должна
+        # остаться заблокированной навсегда.
+        QTimer.singleShot(15000, self._reset_report_pending_if_stale)
+
+    def _reset_report_pending_if_stale(self):
+        if not self._report_pending:
+            return
+        self._report_pending = None
+        button = getattr(self, "report_btn", None)
+        if button is not None:
+            button.setEnabled(True)
+        self.status_label.setText("Диагностика не ответила — попробуй собрать отчёт ещё раз")
 
     # -- Проверка обновлений --
 
@@ -6302,7 +6425,9 @@ class MainWindow(QMainWindow):
 
     def _start_remote(self):
         cfg = self.config.get("remote", {})
-        if not cfg.get("enabled", True) or self._remote is not None:
+        # Дефолт — выключено (открытый порт в локальной сети): раньше здесь
+        # стояло True, и при отсутствии ключа пульт поднимался сам.
+        if not cfg.get("enabled", False) or self._remote is not None:
             return
         try:
             from .remote import RemoteServer
@@ -6427,6 +6552,17 @@ class MainWindow(QMainWindow):
         self._set_nested("remote", "enabled", enabled)
         if enabled:
             self._start_remote()
+            if self._remote is None:
+                # Порт занят или ошибка старта: иначе в конфиге остаётся
+                # enabled=true и при следующем запуске приложение снова
+                # пытается поднять пульт, хотя пользователь галочку не включал.
+                self._set_nested("remote", "enabled", False)
+                box = getattr(self, "remote_cb", None)
+                if box is not None:
+                    box.blockSignals(True)
+                    box.setChecked(False)
+                    box.blockSignals(False)
+                self.status_label.setText("Не удалось запустить пульт: порт занят?")
         elif self._remote is not None:
             self._remote.stop()
             self._remote = None
@@ -6463,6 +6599,16 @@ class MainWindow(QMainWindow):
         self._set_nested("mqtt", "enabled", enabled)
         if enabled:
             self._start_mqtt()
+            if self._mqtt is None:
+                # Брокер недоступен/paho не установлен: не сохраняем
+                # enabled=true, иначе после перезапуска галочка снова включена.
+                self._set_nested("mqtt", "enabled", False)
+                box = getattr(self, "mqtt_cb", None)
+                if box is not None:
+                    box.blockSignals(True)
+                    box.setChecked(False)
+                    box.blockSignals(False)
+                self.status_label.setText("MQTT не запустился (paho-mqtt или брокер?)")
         elif self._mqtt is not None:
             self._mqtt.stop()
             self._mqtt = None
@@ -6475,7 +6621,13 @@ class MainWindow(QMainWindow):
             if want != self._capture_running:
                 self._on_tray_toggle_capture()
         if "capture" in payload:
-            want = bool(payload["capture"])
+            # bool("false") == True: строковое значение из MQTT инвертировало
+            # команду, и «выключить» включало захват.
+            raw = payload["capture"]
+            if isinstance(raw, str):
+                want = raw.strip().lower() in ("1", "true", "on", "yes", "да")
+            else:
+                want = bool(raw)
             if want != self._capture_running:
                 self._on_tray_toggle_capture()
         if "brightness" in payload:
@@ -6570,6 +6722,21 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # Обработка изменений конфига
     # ------------------------------------------------------------------
+    def _refresh_widgets_after_import(self):
+        """Перечитывает композитор и автоматизацию из нового конфига.
+
+        Без этого виджеты держали старые списки и первой же правкой
+        записывали их обратно поверх импортированных.
+        """
+        for name in ("composer_widget", "automation_widget"):
+            widget = self.__dict__.get(name)
+            if widget is None:
+                continue
+            try:
+                widget._refresh_all()
+            except Exception:
+                log.debug("Не удалось обновить %s после импорта", name, exc_info=True)
+
     def _set_nested(self, section, key, value):
         self.config[section][key] = value
         self._queue_save()
@@ -7046,23 +7213,25 @@ class MainWindow(QMainWindow):
         self.tray_icon = QSystemTrayIcon(self._make_tray_icon(False), self)
         self.tray_icon.setToolTip("LED Ambilight")
 
-        menu = QMenu()
+        # Меню и действия держим на self: локальные QAction без Python-ссылки
+        # удалялись сборщиком мусора, и в меню оставался только первый пункт.
+        self._tray_menu = QMenu(self)
 
-        self.tray_toggle_action = QAction("▶ Запустить Ambilight")
+        self.tray_toggle_action = QAction("▶ Запустить Ambilight", self)
         self.tray_toggle_action.triggered.connect(self._on_tray_toggle_capture)
-        menu.addAction(self.tray_toggle_action)
+        self._tray_menu.addAction(self.tray_toggle_action)
 
-        show_action = QAction("Показать окно")
-        show_action.triggered.connect(self._show_from_tray)
-        menu.addAction(show_action)
+        self._tray_show_action = QAction("Показать окно", self)
+        self._tray_show_action.triggered.connect(self._show_from_tray)
+        self._tray_menu.addAction(self._tray_show_action)
 
-        menu.addSeparator()
+        self._tray_menu.addSeparator()
 
-        quit_action = QAction("Выход")
-        quit_action.triggered.connect(self._quit_from_tray)
-        menu.addAction(quit_action)
+        self._tray_quit_action = QAction("Выход", self)
+        self._tray_quit_action.triggered.connect(self._quit_from_tray)
+        self._tray_menu.addAction(self._tray_quit_action)
 
-        self.tray_icon.setContextMenu(menu)
+        self.tray_icon.setContextMenu(self._tray_menu)
         self.tray_icon.activated.connect(self._on_tray_activated)
         self.tray_icon.show()
 
@@ -7143,7 +7312,9 @@ class MainWindow(QMainWindow):
         if self.hotkey_filter is not None:
             try:
                 self.hotkey_filter.set_enabled(False)
-                QApplication.instance().removeNativeEventFilter(self.hotkey_filter)
+                QApplication.instance().removeNativeEventFilter(
+                    self.hotkey_filter.native_filter
+                )
             except Exception:
                 log.debug("Не удалось снять горячие клавиши", exc_info=True)
         if self._remote is not None:

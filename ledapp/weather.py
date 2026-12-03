@@ -6,7 +6,6 @@
 import importlib.util
 import logging
 import threading
-import time
 from typing import Optional, Tuple
 from urllib.parse import quote
 
@@ -94,13 +93,22 @@ class WeatherMonitor:
         self.city = city
         self.refresh_minutes = refresh_minutes
         self._lock = threading.Lock()
+        self._wake = threading.Event()
         self._color: Optional[Tuple[int, int, int]] = None
         self._thread = None
         self._running = False
         self._generation = 0  # защита от «воскрешения» старого потока
 
     def set_city(self, city: str):
+        city = (city or "").strip()
+        if city == self.city:
+            return
         self.city = city
+        # Новый город не должен ждать 15 минут следующего опроса, а пустой —
+        # оставлять на ленте цвет старого города.
+        with self._lock:
+            self._color = None
+        self._wake.set()
 
     def start(self):
         if self._running:
@@ -128,6 +136,10 @@ class WeatherMonitor:
             return self._color
 
     def _loop(self, generation):
+        try:
+            interval = max(1.0, float(self.refresh_minutes or 15.0))
+        except (TypeError, ValueError):
+            interval = 15.0
         while self._running and generation == self._generation:
             if self.city:
                 color = fetch_weather_color(self.city)
@@ -136,7 +148,12 @@ class WeatherMonitor:
                 if color is not None:
                     with self._lock:
                         self._color = color
-            for _ in range(int(self.refresh_minutes * 60)):
-                if not self._running or generation != self._generation:
-                    return
-                time.sleep(1)
+            else:
+                with self._lock:
+                    self._color = None
+            waited = 0.0
+            while waited < interval * 60 and self._running and generation == self._generation:
+                if self._wake.wait(0.5):
+                    self._wake.clear()
+                    break
+                waited += 0.5

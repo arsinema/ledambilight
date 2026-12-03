@@ -22,6 +22,11 @@ def is_session_locked() -> bool:
     try:
         user32 = ctypes.windll.user32
         user32.OpenInputDesktop.restype = wintypes.HANDLE
+        user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        # Без argtypes ctypes передаёт HANDLE как 32-битное значение — на x64
+        # это риск усечения и утечки десктопа.
+        user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+        user32.CloseDesktop.restype = wintypes.BOOL
         desktop = user32.OpenInputDesktop(0, False, DESKTOP_READOBJECTS)
         if not desktop:
             return True
@@ -58,7 +63,9 @@ def is_fullscreen_app() -> bool:
     Windows сама знает это через SHQueryUserNotificationState:
       2 — QUNS_BUSY (полноэкранное приложение),
       3 — QUNS_RUNNING_D3D_FULL_SCREEN (игра/видео в эксклюзивном режиме),
-      4 — QUNS_PRESENTATION_MODE (показ слайдов).
+      4 — QUNS_PRESENTATION_MODE (показ слайдов),
+      7 — QUNS_APP (Store-приложение на переднем плане: полноэкранный
+          видеоплеер из Microsoft Store иначе считался простоем).
     Нужно автопаузе: иначе она принимает тишину в фильме за простой и гасит
     подсветку посреди просмотра.
     """
@@ -67,7 +74,7 @@ def is_fullscreen_app() -> bool:
         hr = ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state))
         if hr != 0:
             return False
-        return state.value in (2, 3, 4)
+        return state.value in (2, 3, 4, 7)
     except Exception:
         log.debug("Не удалось определить полноэкранный режим", exc_info=True)
         return False

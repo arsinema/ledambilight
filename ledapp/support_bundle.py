@@ -9,6 +9,7 @@ import copy
 import ctypes
 import datetime as _dt
 import json
+import logging
 import os
 import platform
 import re
@@ -18,8 +19,13 @@ import zipfile
 from . import __version__
 from .logging_setup import log_directory
 
+log = logging.getLogger(__name__)
+
 IP_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 MAC_RE = re.compile(r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b")
+# Резервное правило: сам формат токена Telegram-бота, даже если хранилище
+# секретов недоступно и подстановка сохранённого значения не сработала.
+TELEGRAM_TOKEN_RE = re.compile(r"\bbot\d{6,12}:[A-Za-z0-9_-]{30,}\b")
 HOME = os.path.expanduser("~")
 
 # Эти поля не должны попадать в публичный отчёт: адреса плат, MAC, COM-порт.
@@ -39,8 +45,10 @@ def _redact_secrets(text):
             if value:
                 text = text.replace(str(value), "***")
     except Exception:
-        pass
-    return text
+        # Молчаливое проглатывание означало: при любой ошибке DPAPI в ZIP
+        # уходил живой токен из лога.
+        log.exception("Не удалось вырезать сохранённые токены из отчёта")
+    return TELEGRAM_TOKEN_RE.sub("bot***", text)
 
 
 def redact_text(text):
@@ -169,7 +177,7 @@ def build_report(destination, config, diagnostics="", mapping=None):
             json.dumps(redact_config(config), ensure_ascii=False, indent=2),
         )
         if diagnostics:
-            archive.writestr("diagnostics.txt", redact_text(diagnostics))
+            archive.writestr("diagnostics.txt", _redact_secrets(redact_text(diagnostics)))
         if mapping:
             archive.writestr(
                 "mapping.json",

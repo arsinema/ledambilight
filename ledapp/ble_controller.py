@@ -33,6 +33,8 @@ class BLEController:
         self.client = None
         self.address: str | None = None
         self.name: str | None = None
+        self.consecutive_failures = 0
+        self.last_error = ""
 
     @property
     def is_connected(self):
@@ -105,9 +107,15 @@ class BLEController:
                 color_command(r, g, b),
                 response=False
             )
+            self.consecutive_failures = 0
             return True
-        except Exception:
-            log.debug("Ошибка отправки цвета по BLE", exc_info=True)
+        except Exception as exc:
+            # Раньше ошибка уходила в debug: лента стояла, а статус оставался
+            # «Подключено» и пользователь не понимал, что связи нет.
+            self.consecutive_failures += 1
+            self.last_error = str(exc)
+            if self.consecutive_failures == 1:
+                log.warning("Ошибка отправки цвета по BLE: %s", exc)
             return False
 
     async def send_power(self, on: bool):
@@ -119,7 +127,11 @@ class BLEController:
                 power_command(on),
                 response=False
             )
+            self.consecutive_failures = 0
             return True
-        except Exception:
-            log.debug("Ошибка отправки команды питания по BLE", exc_info=True)
+        except Exception as exc:
+            self.consecutive_failures += 1
+            self.last_error = str(exc)
+            if self.consecutive_failures == 1:
+                log.warning("Ошибка отправки команды питания по BLE: %s", exc)
             return False
